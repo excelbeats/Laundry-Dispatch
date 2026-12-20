@@ -4,6 +4,10 @@ export function today(now = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(now);
 }
 
+/** The hour of the day in Los Angeles, 0 to 23. */
+export const hourNow = (now = new Date()) =>
+  Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hourCycle: "h23" }).format(now));
+
 const utc = (iso: string) => new Date(`${iso}T00:00:00Z`);
 
 export function addDays(iso: string, days: number): string {

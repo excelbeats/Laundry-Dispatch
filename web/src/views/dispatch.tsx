@@ -272,7 +272,7 @@ export const Board = (p: { staff: Staff; flash: Flash; list: T[]; requests: numb
 
 // ---------- plans ----------
 
-export const Plans = (p: { staff: Staff; flash: Flash; list: (Subscription & { name: string; phone: string; email: string })[]; site: string; cards: boolean }) => {
+export const Plans = (p: { staff: Staff; flash: Flash; list: (Subscription & { name: string; phone: string })[]; site: string; cards: boolean }) => {
   const group = (title: string, statuses: Subscription["status"][], empty?: string) => {
     const list = p.list.filter((s) => statuses.includes(s.status));
     if (!list.length && !empty) return null;

@@ -48,7 +48,7 @@ export const TicketPage = (p: { site: SiteInfo; t: T; customer: Customer; cards:
         {p.message && <Notice kind="bad">{p.message}</Notice>}
         <h1>{HEADLINE[t.status]}</h1>
         <p class="lead-d">
-          {t.status === "new" && <>We'll text {t.phone.length === 10 ? `the number ending in ${t.phone.slice(-4)}` : "you"} to confirm {longDate(t.pickup_date)}. Keep this page: it follows your laundry from pickup to delivery.</>}
+          {t.status === "new" && <>We'll {t.email ? "email or text you" : t.phone.length === 10 ? `text the number ending in ${t.phone.slice(-4)}` : "text you"} to confirm {longDate(t.pickup_date)}. Keep this page: it follows your laundry from pickup to delivery.</>}
           {t.status === "confirmed" && <>We're coming {longDate(t.pickup_date)}. Have your bag ready by the door.</>}
           {t.status === "picked_up" && (final ? "It's weighed, and your total is below." : "Your total will show here as soon as we weigh it.")}
           {t.status === "ready" && "We'll text you when it's on the way."}
@@ -115,7 +115,7 @@ export const PlanPage = (p: { site: SiteInfo; sub: Subscription; customer: Custo
         {s.payment_problem === 1 && <Notice kind="bad">Your last weekly payment didn't go through. <Contact site={site} /> so we can fix it before your next pickup.</Notice>}
         <h1>{headline}</h1>
         <p class="lead-d">
-          {s.status === "requested" && <>We're checking that {longDate(s.next_date)} works for our route. We'll text you {p.cards ? "when it's ready to start" : "to set up payment"}. Nothing has been charged.</>}
+          {s.status === "requested" && <>We're checking that {longDate(s.next_date)} works for our route. We'll {p.cards ? `${s.email ? "email" : "text"} you when it's ready to start` : "text you to set up payment"}. Nothing has been charged.</>}
           {s.status === "checkout" && "Add your card to start. You can skip a week or cancel from this page any time."}
           {s.status === "active" && `We pick up every ${dayName(first)}.`}
           {s.status === "ending" && `Your plan stays on through ${longDate(s.ends_on!)}. You won't be charged again.`}
@@ -172,6 +172,25 @@ export const Missing = ({ site, title = "We can't find that page", text }: { sit
       <p class="lead-d">{text ?? "The link may be old or missing a few letters. Open it again from your text message, or start over."}</p>
       <p><a class="btn" href="/">Go to the home page</a></p>
       <p class="help"><Contact site={site} /> if you need a hand.</p>
+    </div>
+  </Page>
+);
+
+/** Shows enough of the address to recognize, without giving it to whoever has the link. */
+const masked = (email: string) => email.replace(/^(.{1,2})[^@]*/, "$1•••");
+
+export const EmailOff = (p: { site: SiteInfo; email: string; off: boolean }) => (
+  <Page site={p.site} bare title="Email updates | Laundry Dispatch">
+    <div class="wrap narrow">
+      <h1>{p.off ? "Emails are off" : "Stop email updates?"}</h1>
+      <p class="lead-d">
+        {p.off
+          ? `We won't send laundry updates to ${masked(p.email)}. Your ticket and plan pages still show everything, and we can text you.`
+          : `We send ${masked(p.email)} confirmations, totals and receipts for your laundry, and nothing else.`}
+      </p>
+      <form method="post">
+        <button class={p.off ? "btn btn-line" : "btn"} name="emails" value={p.off ? "on" : "off"}>{p.off ? "Turn them back on" : "Stop these emails"}</button>
+      </form>
     </div>
   </Page>
 );

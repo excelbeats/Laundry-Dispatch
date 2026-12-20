@@ -6,8 +6,10 @@ import type { App, Env, Staff } from "./env.ts";
 import { rightAddress } from "./lib/address.ts";
 import { CITY_IDS, DETERGENTS, WINDOWS, cityForZip, windowName, type CityId } from "./lib/area.ts";
 import { currentStaff, passwordLink, signIn, signOut, staffForLink } from "./lib/auth.ts";
+import { tellPlan, tellTicket } from "./lib/notify.ts";
 import { addDays, isDate, longDate, shortDate, today } from "./lib/dates.ts";
 import { alertOwner, sendMail } from "./lib/email.ts";
+import type { TicketNews } from "./lib/letters.ts";
 import { checkPassword, cleanPhone, hashPassword, sha256, showPhone, token } from "./lib/ids.ts";
 import { bookedCounts, getSettings, openDays, saveSettings, type Settings } from "./lib/settings.ts";
 import * as store from "./lib/store.ts";
@@ -18,7 +20,7 @@ import * as ui from "./views/dispatch.tsx";
 import { Home } from "./views/home.tsx";
 import { doc, type SiteInfo } from "./views/layout.tsx";
 import { Privacy, Terms } from "./views/legal.tsx";
-import { Missing, PlanPage, TicketPage } from "./views/ticket.tsx";
+import { EmailOff, Missing, PlanPage, TicketPage } from "./views/ticket.tsx";
 
 type C = Context<App>;
 const app = new Hono<App>();
@@ -33,7 +35,9 @@ app.use(
     xFrameOptions: "DENY",
   }),
 );
-app.use(csrf());
+const guard = csrf();
+// Mail apps unsubscribe people from outside this site, so that one form is let through.
+app.use((c, next) => (c.req.path.startsWith("/email-off/") ? next() : guard(c, next)));
 app.use(async (c, next) => {
   const move = rightAddress(c.env.SITE_URL, c.req.url);
   if (move) return c.redirect(move, 301);
@@ -124,6 +128,7 @@ app.post("/book", async (c) => {
         `First pickup ${longDate(sub.next_date)}, ${windowName(sub.pickup_window).toLowerCase()}, ${store.fullAddress(sub)}.`,
         ...(sub.notes ? [`Notes: ${sub.notes}`] : []),
       ], "/dispatch/plans"));
+      c.executionCtx.waitUntil(tellPlan(c.env, sub.id, "requested"));
       return c.redirect(`/plan/${sub.token}`, 303);
     }
     const t = await store.bookOneOff(c.env, s, booking);
@@ -132,6 +137,7 @@ app.post("/book", async (c) => {
       `${longDate(t.pickup_date)}, ${windowName(t.pickup_window).toLowerCase()}, ${store.fullAddress(t)}.`,
       ...(t.notes ? [`Notes: ${t.notes}`] : []),
     ]));
+    c.executionCtx.waitUntil(tellTicket(c.env, t.id, "booked"));
     return c.redirect(`/t/${t.token}`, 303);
   } catch (e) {
     if (e instanceof Problem) return bookPage(c, v, { referral: e.message }, 400);
@@ -171,6 +177,7 @@ app.post("/t/:token/:act{pay|cancel|skip}", async (c) => {
     c.executionCtx.waitUntil(alertOwner(c.env, `${act === "cancel" ? "Cancelled" : "Skipped"}: ${t.name}, ${shortDate(t.pickup_date)}`, [
       `${t.name}, ${showPhone(t.phone)}, ${act === "cancel" ? "cancelled" : "skipped"} ticket ${ticketNo(t.id)} for ${longDate(t.pickup_date)}.`,
     ]));
+    c.executionCtx.waitUntil(tellTicket(c.env, t.id, act === "cancel" ? "cancelled" : "skipped"));
     return c.redirect(`/t/${t.token}`, 303);
   } catch (e) {
     return ticketPage(c, friendly(e));
@@ -205,6 +212,7 @@ app.post("/plan/:token/:act{pay|cancel}", async (c) => {
     if (before !== "cancelled" && before !== "ending") {
       const cust = (await store.customerById(c.env.DB, sub.customer_id))!;
       c.executionCtx.waitUntil(alertOwner(c.env, `Plan cancelled: ${cust.name}`, [`${cust.name}, ${showPhone(cust.phone)}, cancelled the ${sub.plan_name} plan.`], "/dispatch/plans"));
+      c.executionCtx.waitUntil(tellPlan(c.env, sub.id, "cancelled"));
     }
     return c.redirect(`/plan/${sub.token}`, 303);
   } catch (e) {
@@ -217,6 +225,27 @@ function friendly(e: unknown): string {
   console.error(e);
   return "That didn't go through. Try again in a minute, and get in touch if it keeps happening.";
 }
+
+// ---------- stopping emails ----------
+
+const emailFor = (c: C) =>
+  c.env.DB.prepare("SELECT email FROM orders WHERE token = ?1 UNION SELECT email FROM subscriptions WHERE token = ?1").bind(c.req.param("token")!).first<{ email: string }>();
+
+app.get("/email-off/:token", async (c) => {
+  const site = await siteInfo(c);
+  const who = await emailFor(c);
+  if (!who?.email) return c.html(doc(<Missing site={site} />), 404);
+  const off = await c.env.DB.prepare("SELECT 1 FROM email_off WHERE email = ?").bind(who.email).first();
+  return c.html(doc(<EmailOff site={site} email={who.email} off={Boolean(off)} />));
+});
+app.post("/email-off/:token", async (c) => {
+  const who = await emailFor(c);
+  if (who?.email) {
+    const on = text(await form(c), "emails") === "on";
+    await c.env.DB.prepare(on ? "DELETE FROM email_off WHERE email = ?" : "INSERT OR IGNORE INTO email_off (email) VALUES (?)").bind(who.email).run();
+  }
+  return c.redirect(c.req.path, 303);
+});
 
 // ---------- dispatch: signing in ----------
 
@@ -241,7 +270,11 @@ app.post("/dispatch/reset", async (c) => {
   const staff = await c.env.DB.prepare("SELECT * FROM staff WHERE email = ?").bind(email).first<Staff>();
   if (staff) {
     const url = await passwordLink(c.env, staff.id, 1);
-    c.executionCtx.waitUntil(sendMail(c.env, staff.email, "Set your dispatch password", ["Use this link to choose a password for the Laundry Dispatch board. It works once, for one hour.", "If you didn't ask for this, ignore it."], { label: "Choose a password", url }));
+    c.executionCtx.waitUntil(sendMail(c.env, {
+      to: staff.email, subject: "Set your dispatch password",
+      lines: ["Use this link to choose a password for the Laundry Dispatch board. It works once, for one hour.", "If you didn't ask for this, ignore it."],
+      button: { label: "Choose a password", url },
+    }));
   }
   return c.redirect("/dispatch/login?sent=1", 303);
 });
@@ -343,21 +376,24 @@ desk.post("/orders/:id{[0-9]+}/:act", (c) => act(c, "/dispatch", async () => {
   const who = c.get("staff").name;
   const f = await form(c);
   const name = `${t.name}, ticket ${ticketNo(t.id)}`;
+  const told = async (news: TicketNews, otherwise: string) => ((await tellTicket(c.env, t.id, news)) ? " We emailed them." : otherwise);
   switch (c.req.param("act")) {
-    case "confirmed": await store.moveTo(c.env, t, "confirmed", who); return `${name} is confirmed. Text them so they know.`;
+    case "confirmed": await store.moveTo(c.env, t, "confirmed", who); return `${name} is confirmed.${await told("confirmed", " Text them so they know.")}`;
     case "picked_up": await store.moveTo(c.env, t, "picked_up", who); return `${name} is picked up.`;
-    case "ready": await store.moveTo(c.env, t, "ready", who); return `${name} is ready to deliver.`;
-    case "delivered": await store.moveTo(c.env, t, "delivered", who); return `${name} is delivered.`;
-    case "cancelled": await store.moveTo(c.env, t, "cancelled", who); return `${name} is cancelled. Let them know.`;
+    case "ready": await store.moveTo(c.env, t, "ready", who); return `${name} is ready to deliver.${await told("ready", " Text them the total.")}`;
+    case "delivered": await store.moveTo(c.env, t, "delivered", who); return `${name} is delivered.${await told("delivered", "")}`;
+    case "cancelled": await store.moveTo(c.env, t, "cancelled", who); return `${name} is cancelled.${await told("cancelled", " Let them know.")}`;
     case "back": await store.stepBack(c.env, t, who); return `${name} moved back a step.`;
-    case "skip": await store.skipPickup(c.env, t, who); return `${name} is skipped this week.`;
+    case "skip": await store.skipPickup(c.env, t, who); return `${name} is skipped this week.${await told("skipped", " Let them know.")}`;
     case "weigh": {
       const adjust = text(f, "adjust").replace(/[$\s]/g, "") || "0";
       if (!/^[+-]?\d+(\.\d{1,2})?$/.test(adjust)) throw new Problem("Write the adjustment as a dollar amount, like 5 or -5.");
       const lb = Number(text(f, "lb"));
       if (!Number.isFinite(lb)) throw new Problem("Enter the weight as a number, like 28.5.");
       await store.weigh(c.env, t, Math.round(lb * 10) / 10, Math.round(Number(adjust) * 100), text(f, "note", 60), who);
-      return `${name}: weight saved.`;
+      const now = (await store.ticketById(c.env.DB, t.id))!;
+      const corrected = (t.status === "ready" || t.status === "delivered") && t.total_cents !== now.total_cents;
+      return `${name}: weight saved.${corrected ? await told("total", " Text them the new total.") : ""}`;
     }
     case "paid": {
       const method = text(f, "method", 20);
@@ -387,7 +423,8 @@ desk.post("/orders/:id{[0-9]+}/:act", (c) => act(c, "/dispatch", async () => {
         if (String(e).includes("UNIQUE")) throw new Problem("This customer's plan already has a pickup that day.");
         throw e;
       }
-      return `${name} moved to ${shortDate(date)}. Let them know.`;
+      if (t.status === "new") return `${name} moved to ${shortDate(date)}. They'll hear about it when you confirm.`;
+      return `${name} moved to ${shortDate(date)}.${await told("moved", " Let them know.")}`;
     }
     default: throw new Problem("Unknown action.");
   }
@@ -395,22 +432,25 @@ desk.post("/orders/:id{[0-9]+}/:act", (c) => act(c, "/dispatch", async () => {
 
 desk.get("/plans", async (c) => {
   const { results } = await c.env.DB
-    .prepare("SELECT s.*, c.name, c.phone, c.email FROM subscriptions s JOIN customers c ON c.id = s.customer_id WHERE s.status != 'cancelled' ORDER BY s.payment_problem DESC, s.next_date")
-    .all<Subscription & { name: string; phone: string; email: string }>();
+    .prepare("SELECT s.*, c.name, c.phone FROM subscriptions s JOIN customers c ON c.id = s.customer_id WHERE s.status != 'cancelled' ORDER BY s.payment_problem DESC, s.next_date")
+    .all<Subscription & { name: string; phone: string }>();
   return c.html(doc(<ui.Plans staff={c.get("staff")} flash={flash(c)} list={results} site={c.env.SITE_URL} cards={stripeOn(c.env)} />));
 });
 desk.post("/plans/:id{[0-9]+}/:act{approve|start|cancel}", (c) => act(c, "/dispatch/plans", async () => {
   const s = await c.env.DB.prepare("SELECT s.*, c.name FROM subscriptions s JOIN customers c ON c.id = s.customer_id WHERE s.id = ?").bind(Number(c.req.param("id"))).first<Subscription & { name: string }>();
   if (!s) throw new Problem("That plan doesn't exist.");
   switch (c.req.param("act")) {
-    case "approve": await store.approvePlan(c.env, s); return `${s.name} is approved. Text them the payment link.`;
+    case "approve":
+      await store.approvePlan(c.env, s);
+      return `${s.name} is approved. ${(await tellPlan(c.env, s.id, "approved")) ? "We emailed them the payment link." : "Text them the payment link."}`;
     case "start":
       if (s.stripe_session_id) throw new Problem("This customer already opened the card payment page. Wait for them to pay, or cancel the plan and start over.");
       await store.startPlan(c.env, s);
       return `${s.name}'s plan is on. The first pickup is on the board.`;
     default: {
       const ends = await store.cancelPlan(c.env, s, c.get("staff").name);
-      return ends ? `${s.name}'s plan ends ${shortDate(ends)}.` : `${s.name}'s plan is cancelled.`;
+      const told = (await tellPlan(c.env, s.id, "cancelled")) ? " We emailed them." : " Let them know.";
+      return (ends ? `${s.name}'s plan ends ${shortDate(ends)}.` : `${s.name}'s plan is cancelled.`) + told;
     }
   }
 }));
@@ -544,6 +584,7 @@ app.post("/run/:token/:id{[0-9]+}/:act{picked_up|delivered}", async (c) => {
     const mine = status === "picked_up" ? t?.pickup_driver_id : t?.delivery_driver_id;
     if (!t || mine !== driver.id) throw new Problem("That stop was given to someone else. Check with dispatch.");
     await store.moveTo(c.env, t, status, `driver ${driver.name}`);
+    if (status === "delivered") c.executionCtx.waitUntil(tellTicket(c.env, t.id, "delivered"));
     if (status === "picked_up") {
       const bags = Math.min(50, Math.max(1, Math.round(Number(text(await form(c), "bags"))) || 1));
       await c.env.DB.prepare("UPDATE orders SET bags = ? WHERE id = ?").bind(bags, t.id).run();

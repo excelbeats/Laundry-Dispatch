@@ -11,7 +11,7 @@ export const Terms = ({ site }: { site: SiteInfo }) => {
         <h1>Terms</h1>
         <p class="lead-d">Last updated {UPDATED}. These are the terms for using Laundry Dispatch in Whittier and La Habra, California.</p>
         <h2>Booking</h2>
-        <p>A booking is a request until we confirm it by text. We may need to suggest another day. Someone doesn't have to be home for pickup if you tell us where the bag will be.</p>
+        <p>A booking is a request until we confirm it by text or email. We may need to suggest another day. Someone doesn't have to be home for pickup if you tell us where the bag will be.</p>
         <h2>One-off prices</h2>
         <p>Wash and fold is {price(s.rate_cents)} a pound with a {price(s.min_cents)} minimum, plus {price(s.fee_cents)} per order for pickup and delivery. Any total shown before we weigh your laundry is an estimate. The final total uses the weight on our scale. You keep the prices shown when you booked, even if ours change later.</p>
         <h2>Weekly plans</h2>
@@ -40,9 +40,9 @@ export const Privacy = ({ site }: { site: SiteInfo }) => (
       <h2>What we collect</h2>
       <p>When you book, we keep your name, mobile number, address, email if you give one, laundry preferences and notes, and the history of your orders. Notes can include things like gate codes or allergies, so only share what we need.</p>
       <h2>How we use it</h2>
-      <p>We use it to schedule and complete your orders, text you about them, take payment, and fix problems. We don't send marketing texts, and we don't sell or share your information for advertising.</p>
+      <p>We use it to schedule and complete your orders, text or email you about them, take payment, and fix problems. Every update email has a link to stop them. We don't send marketing texts or emails, and we don't sell or share your information for advertising.</p>
       <h2>Who sees it</h2>
-      <p>Our dispatcher sees your orders. The driver for your stop sees your name, number, address and pickup notes. Cloudflare hosts this site and its database. If you pay by card, Stripe handles the payment and we never see your full card number. We may also share information if the law requires it.</p>
+      <p>Our dispatcher sees your orders. The driver for your stop sees your name, number, address and pickup notes. Cloudflare hosts this site and its database and delivers our emails. If you pay by card, Stripe handles the payment and we never see your full card number. We may also share information if the law requires it.</p>
       <h2>Your ticket link</h2>
       <p>Your ticket page opens with a private link and no password. Anyone with that link can see that order, so share it only with people you trust.</p>
       <h2>Cookies and tracking</h2>

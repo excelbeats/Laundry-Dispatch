@@ -130,7 +130,7 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
           <ol class="stubs">
             <li>
               <h3>We pick up.</h3>
-              <p>Choose a day and we text you to confirm. Use any bag you have. It gets its own numbered tag at your door.</p>
+              <p>Choose a day and we confirm by text or email. Use any bag you have. It gets its own numbered tag at your door.</p>
             </li>
             <li>
               <h3>We wash.</h3>
@@ -217,7 +217,7 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
             <div>
               <dt>When do I pay?</dt>
               <dd>
-                One-off washes are paid after we weigh them. {p.cards ? "We text you the total and you pay by card from your ticket page." : "We text you the total and how to pay."}{" "}
+                One-off washes are paid after we weigh them. {p.cards ? "We send you the total and you pay by card from your ticket page." : "We send you the total and how to pay."}{" "}
                 {p.cards ? "Weekly plans are charged to your card once a week." : "For weekly plans, we set up payment with you by text."}
               </dd>
             </div>

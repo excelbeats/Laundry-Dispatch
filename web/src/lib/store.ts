@@ -1,9 +1,10 @@
 import type { Env } from "../env.ts";
 import { money, oneOff, planWeek, pounds, type Line, type Plan } from "../../public/js/pricing.js";
 import { CITIES, windowName, type CityId } from "./area.ts";
-import { addDays, shortDate, today } from "./dates.ts";
+import { addDays, hourNow, shortDate, today } from "./dates.ts";
 import { alertOwner } from "./email.ts";
 import { referralCode, showPhone, token } from "./ids.ts";
+import { tellPlan, tellTicket } from "./notify.ts";
 import type { Settings } from "./settings.ts";
 import * as stripe from "./stripe.ts";
 
@@ -18,7 +19,7 @@ export interface Subscription {
   plan_id: string; plan_name: string; price_cents: number; included_lb: number; rate_cents: number; next_date: string;
   pickup_window: string; address: string; unit: string; city: CityId; zip: string; detergent: string; notes: string;
   referrer_id: number | null; referral_cents: number; ends_on: string | null; payment_problem: number;
-  stripe_session_id: string | null; stripe_subscription_id: string | null; created_at: string; started_at: string | null;
+  stripe_session_id: string | null; stripe_subscription_id: string | null; created_at: string; started_at: string | null; email: string;
 }
 export interface Order {
   id: number; token: string; customer_id: number; subscription_id: number | null; status: OrderStatus;
@@ -28,11 +29,11 @@ export interface Order {
   bags: number | null; weight_lb: number | null; total_cents: number | null; pay_status: "unpaid" | "paid"; pay_method: string | null;
   stripe_session_id: string | null; stripe_invoice_item_id: string | null;
   pickup_driver_id: number | null; delivery_driver_id: number | null;
-  created_at: string; picked_up_at: string | null; ready_at: string | null; delivered_at: string | null; paid_at: string | null;
+  created_at: string; picked_up_at: string | null; ready_at: string | null; delivered_at: string | null; paid_at: string | null; email: string;
 }
 /** An order with the names the screens need. */
 export interface Ticket extends Order {
-  name: string; phone: string; email: string; stripe_customer_id: string | null;
+  name: string; phone: string; stripe_customer_id: string | null;
   plan_name: string | null; plan_token: string | null; plan_status: string | null; stripe_subscription_id: string | null;
   pickup_driver: string | null; delivery_driver: string | null;
 }
@@ -45,7 +46,7 @@ export const cityName = (id: string) => CITIES[id as CityId]?.name ?? id;
 export const fullAddress = (o: { address: string; unit: string; city: string; zip: string }) =>
   `${o.address}${o.unit ? ` ${o.unit}` : ""}, ${cityName(o.city)}, CA ${o.zip}`;
 
-const TICKET_SQL = `SELECT o.*, c.name, c.phone, c.email, c.stripe_customer_id,
+const TICKET_SQL = `SELECT o.*, c.name, c.phone, c.stripe_customer_id,
   s.plan_name, s.token plan_token, s.status plan_status, s.stripe_subscription_id, pd.name pickup_driver, dd.name delivery_driver
   FROM orders o JOIN customers c ON c.id = o.customer_id
   LEFT JOIN subscriptions s ON s.id = o.subscription_id
@@ -138,9 +139,9 @@ export async function bookOneOff(env: Env, s: Settings, b: Booking): Promise<Tic
   const waive = isNew && (await freeFeeSpots(env.DB, s)) > 0;
   const row = await env.DB
     .prepare(`INSERT INTO orders (token, customer_id, status, pickup_date, pickup_window, address, unit, city, zip, detergent, notes, est_lb,
-      rate_cents, min_cents, fee_cents, fee_waived, referrer_id, referral_cents) VALUES (?,?,'new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id, token`)
+      rate_cents, min_cents, fee_cents, fee_waived, referrer_id, referral_cents, email) VALUES (?,?,'new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id, token`)
     .bind(token(), customer.id, b.date, b.window, b.address, b.unit, b.city, b.zip, b.detergent, b.notes, b.est_lb,
-      s.rate_cents, s.min_cents, s.fee_cents, waive ? 1 : 0, referrer?.id ?? null, referrer ? s.referral_cents : 0)
+      s.rate_cents, s.min_cents, s.fee_cents, waive ? 1 : 0, referrer?.id ?? null, referrer ? s.referral_cents : 0, b.email)
     .first<{ id: number; token: string }>();
   await logEvent(env.DB, row!.id, "customer", "Booked online").run();
   return (await ticketById(env.DB, row!.id))!;
@@ -151,9 +152,9 @@ export async function bookPlan(env: Env, s: Settings, plan: Plan, b: Booking): P
   const referrer = await findReferrer(env.DB, b.referral, customer, isNew);
   const sub = await env.DB
     .prepare(`INSERT INTO subscriptions (token, customer_id, status, plan_id, plan_name, price_cents, included_lb, rate_cents, next_date, pickup_window,
-      address, unit, city, zip, detergent, notes, referrer_id, referral_cents) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`)
+      address, unit, city, zip, detergent, notes, referrer_id, referral_cents, email) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`)
     .bind(token(), customer.id, "requested", plan.id, plan.name, plan.price_cents, plan.included_lb, s.rate_cents,
-      b.date, b.window, b.address, b.unit, b.city, b.zip, b.detergent, b.notes, referrer?.id ?? null, referrer ? s.referral_cents : 0)
+      b.date, b.window, b.address, b.unit, b.city, b.zip, b.detergent, b.notes, referrer?.id ?? null, referrer ? s.referral_cents : 0, b.email)
     .first<Subscription>();
   return { sub: sub!, customer };
 }
@@ -180,6 +181,7 @@ export async function startPlan(env: Env, sub: Subscription, paid?: { customer: 
   if (paid) await env.DB.prepare("UPDATE customers SET stripe_customer_id = ? WHERE id = ?").bind(paid.customer, sub.customer_id).run();
   await fillPlans(env, sub.id);
   if (sub.referrer_id) await giveCredit(env, sub.referrer_id, sub.referral_cents, `plan-${sub.id}`);
+  await tellPlan(env, sub.id, "started");
   return true;
 }
 
@@ -201,9 +203,9 @@ export async function fillPlans(env: Env, onlyId?: number) {
       work.push(
         env.DB
           .prepare(`INSERT OR IGNORE INTO orders (token, customer_id, subscription_id, status, pickup_date, pickup_window, address, unit, city, zip, detergent, notes,
-            rate_cents, included_lb, plan_cents, referral_cents) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            rate_cents, included_lb, plan_cents, referral_cents, email) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .bind(token(), s.customer_id, s.id, isFirst ? "new" : "confirmed", next, s.pickup_window, s.address, s.unit, s.city, s.zip, s.detergent, s.notes,
-            s.rate_cents, s.included_lb, s.stripe_subscription_id ? 0 : s.price_cents, isFirst && !s.stripe_subscription_id ? s.referral_cents : 0),
+            s.rate_cents, s.included_lb, s.stripe_subscription_id ? 0 : s.price_cents, isFirst && !s.stripe_subscription_id ? s.referral_cents : 0, s.email),
       );
       isFirst = false;
       next = addDays(next, 7);
@@ -402,6 +404,7 @@ export async function markPaid(env: Env, t: Ticket, method: string, who: string)
     const first = await env.DB.prepare("UPDATE orders SET referral_paid = 1 WHERE id = ? AND referral_paid = 0").bind(t.id).run();
     if (first.meta.changes) await giveCredit(env, t.referrer_id, t.referral_cents, `order-${t.id}`);
   }
+  await tellTicket(env, t.id, "paid");
   return true;
 }
 
@@ -465,7 +468,7 @@ export async function planCheckoutPage(env: Env, sub: Subscription, customer: Cu
   if (sub.status !== "checkout" || !stripe.stripeOn(env)) throw new Problem("This plan isn't ready for payment yet. We'll text you.");
   const s = await stripe.createPlanCheckout(env, {
     token: sub.token, name: sub.plan_name, cents: sub.price_cents, included_lb: sub.included_lb,
-    email: customer.email, customer: customer.stripe_customer_id, discount: sub.referral_cents,
+    email: sub.email || customer.email, customer: customer.stripe_customer_id, discount: sub.referral_cents,
   });
   await env.DB.prepare("UPDATE subscriptions SET stripe_session_id = ? WHERE id = ?").bind(s.id, sub.id).run();
   return s.url!;
@@ -489,8 +492,22 @@ export async function checkPlanPayment(env: Env, sub: Subscription): Promise<boo
 }
 
 /** Every ten minutes: finish payments where the customer closed the page, and keep weekly pickups coming. */
+/** The day before a pickup, between 9 and 7, reminds customers who haven't just been told about it. */
+async function remind(env: Env) {
+  const hour = hourNow();
+  if (hour < 9 || hour >= 19) return;
+  const { results } = await env.DB
+    .prepare(`SELECT o.id FROM orders o WHERE o.status = 'confirmed' AND o.pickup_date = ? AND o.email != '' AND o.email NOT IN (SELECT email FROM email_off)
+      AND NOT EXISTS (SELECT 1 FROM emails e WHERE e.about = 'ticket-' || o.id
+        AND (e.kind = 'reminder-' || o.pickup_date OR ((e.kind LIKE 'confirmed-%' OR e.kind LIKE 'moved-%') AND e.sent_at > datetime('now','-20 hours')))) LIMIT 20`)
+    .bind(addDays(today(), 1))
+    .all<{ id: number }>();
+  for (const o of results) await tellTicket(env, o.id, "reminder");
+}
+
 export async function housekeeping(env: Env, hourly: boolean) {
   await fillPlans(env);
+  await remind(env);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')"),
     env.DB.prepare("DELETE FROM staff_links WHERE expires_at < datetime('now')"),

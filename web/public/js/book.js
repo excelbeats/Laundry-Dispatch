@@ -82,9 +82,9 @@ function showTicket() {
   }
   $("lb-field").hidden = false;
   $("submit").textContent = p ? `Request the ${p.name} plan` : "Request pickup";
-  $("email-opt").textContent = p && cards ? "For your weekly receipts" : "Optional, for receipts";
+  $("email-opt").textContent = p && cards ? "For updates and your weekly receipts" : "Optional, for updates and your receipt";
   $("submit-hint").textContent = p
-    ? `Nothing is charged today. We check the route, then text you ${cards ? "a link to pay and start" : "to set up payment"}.`
+    ? `Nothing is charged today. We check the route, then send you ${cards ? "a link to pay and start" : "a message to set up payment"}.`
     : "Nothing is charged today. You pay after we weigh it.";
 }
 

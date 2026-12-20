@@ -118,7 +118,7 @@ export const Book = (p: {
                 {err("phone")}
               </div>
               <div class="field span2">
-                <label for="email">Email <small id="email-opt">Optional, for receipts</small></label>
+                <label for="email">Email <small id="email-opt">Optional, for updates and your receipt</small></label>
                 <input id="email" name="email" type="email" autocomplete="email" maxlength={120} value={v("email")} {...bad("email")} />
                 {err("email")}
               </div>
