@@ -49,7 +49,7 @@ export const Privacy = ({ site, cards }: { site: SiteInfo; cards: boolean }) => 
       <h2>How we use it</h2>
       <p>We use it to schedule and complete your orders, text or email you about them, take payment, and fix problems. Every update email has a link to stop them. We don't send marketing texts or emails, and we don't sell or share your information for advertising.</p>
       <h2>Who sees it</h2>
-      <p>Our dispatcher sees your orders. The driver for your stop sees your name, number, address and pickup notes. Cloudflare hosts this site and its database and delivers our emails. {cards ? "Stripe stores your card and handles the payment. We never see your full card number, only the brand and last four digits." : "If you pay by card, Stripe handles the payment and we never see your full card number."} We may also share information if the law requires it.</p>
+      <p>The people who run Laundry Dispatch see your orders, and get an email when you book. The driver for your stop sees your name, number, address and pickup notes. Cloudflare hosts this site and its database and delivers our emails. {cards ? "Stripe stores your card and handles the payment. We never see your full card number, only the brand and last four digits." : "If you pay by card, Stripe handles the payment and we never see your full card number."} We may also share information if the law requires it.</p>
       <h2>Your ticket link</h2>
       <p>Your ticket page opens with a private link and no password. Anyone with that link can see that order, so share it only with people you trust.</p>
       <h2>Cookies and tracking</h2>

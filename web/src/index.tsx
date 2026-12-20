@@ -7,7 +7,7 @@ import type { App, Env, Staff } from "./env.ts";
 import { rightAddress } from "./lib/address.ts";
 import { CITY_IDS, DETERGENTS, WINDOWS, cityForZip, windowName, type CityId } from "./lib/area.ts";
 import { currentStaff, passwordLink, signIn, signOut, staffForLink } from "./lib/auth.ts";
-import { tellPlan, tellTicket } from "./lib/notify.ts";
+import { tellingDrivers, tellPlan, tellTicket, welcomeDriver } from "./lib/notify.ts";
 import { addDays, isDate, longDate, shortDate, today } from "./lib/dates.ts";
 import { alertOwner, sendMail } from "./lib/email.ts";
 import type { TicketNews } from "./lib/letters.ts";
@@ -53,6 +53,7 @@ const text = (f: FormData | Record<string, unknown>, k: string, max = 200) => {
   return typeof v === "string" ? v.trim().slice(0, max) : "";
 };
 const form = (c: C) => c.req.formData();
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ip = (c: C) => c.req.header("cf-connecting-ip") ?? "local";
 
 async function allDays(c: C, s: Settings): Promise<Record<CityId, string[]>> {
@@ -110,7 +111,7 @@ app.post("/book", async (c) => {
   if (!phone) errors.phone = "Enter a 10-digit mobile number.";
   if (!/\d/.test(v.address ?? "") || (v.address ?? "").length < 5) errors.address = "Enter your street address, with the house number.";
   if (!city) errors.zip = /^\d{5}$/.test(v.zip ?? "") ? "We only serve Whittier and La Habra right now." : "Enter your 5-digit ZIP code.";
-  if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) errors.email = "Check your email address.";
+  if (v.email && !EMAIL.test(v.email)) errors.email = "Check your email address.";
   if (!v.email && stripeOn(c.env)) errors.email = plan ? "Enter your email, so we can send your weekly receipts." : "Enter your email, so we can send your receipt.";
   if (!plan && stripeOn(c.env) && v.agree !== "yes") errors.agree = "Tick this box so we can charge your card after we weigh your laundry.";
   if (city) {
@@ -180,10 +181,10 @@ app.post("/t/:token/:act{card|pay|cancel|skip}", async (c) => {
     }
     if (act === "cancel") {
       if (t.subscription_id) throw new Problem("Weekly pickups are skipped or cancelled from your plan page.");
-      await store.moveTo(c.env, t, "cancelled", "customer");
+      await tellingDrivers(c.env, [t], () => store.moveTo(c.env, t, "cancelled", "customer"));
     } else {
       if (t.pickup_date <= today()) throw new Problem("It's too late to skip today's pickup online. Get in touch and we'll sort it out.");
-      await store.skipPickup(c.env, t, "customer");
+      await tellingDrivers(c.env, [t], () => store.skipPickup(c.env, t, "customer"));
     }
     if (t.card_state === "needed") return c.redirect(`/t/${t.token}`, 303); // never finished, so nobody was told about it
     c.executionCtx.waitUntil(alertOwner(c.env, `${act === "cancel" ? "Cancelled" : "Skipped"}: ${t.name}, ${shortDate(t.pickup_date)}`, [
@@ -210,6 +211,9 @@ async function planPage(c: C, message?: string) {
   return c.html(doc(<PlanPage site={site} sub={sub} customer={customer} orders={results} cards={stripeOn(c.env)} message={message} />), message ? 400 : 200);
 }
 
+/** A plan's pickups that a driver is already counting on. */
+const planStops = (db: D1Database, id: number) => store.tickets(db, "WHERE o.subscription_id = ? AND o.status = 'confirmed' AND o.pickup_driver_id IS NOT NULL", id);
+
 app.get("/plan/:token", (c) => planPage(c));
 app.post("/plan/:token/:act{pay|cancel}", async (c) => {
   const sub = await store.planByToken(c.env.DB, c.req.param("token"));
@@ -220,7 +224,7 @@ app.post("/plan/:token/:act{pay|cancel}", async (c) => {
       return c.redirect(await store.planCheckoutPage(c.env, sub, (await store.customerById(c.env.DB, sub.customer_id))!), 303);
     }
     const before = sub.status;
-    await store.cancelPlan(c.env, sub, "customer");
+    await tellingDrivers(c.env, await planStops(c.env.DB, sub.id), () => store.cancelPlan(c.env, sub, "customer"));
     if (before !== "cancelled" && before !== "ending") {
       const cust = (await store.customerById(c.env.DB, sub.customer_id))!;
       c.executionCtx.waitUntil(alertOwner(c.env, `Plan cancelled: ${cust.name}`, [`${cust.name}, ${showPhone(cust.phone)}, cancelled the ${sub.plan_name} plan.`], "/dispatch/plans"));
@@ -376,10 +380,17 @@ desk.post("/send", (c) => act(c, "/dispatch", async () => {
   const driver = await c.env.DB.prepare("SELECT * FROM drivers WHERE id = ? AND active = 1").bind(Number(text(f, "driver"))).first<Driver>();
   if (!driver) throw new Problem("Pick a driver.");
   const date = text(f, "date");
-  const done = leg === "pickup"
-    ? await c.env.DB.prepare("UPDATE orders SET pickup_driver_id = ? WHERE status = 'confirmed' AND pickup_driver_id IS NULL AND pickup_date = ?").bind(driver.id, date).run()
-    : await c.env.DB.prepare("UPDATE orders SET delivery_driver_id = ? WHERE status = 'ready' AND delivery_driver_id IS NULL").bind(driver.id).run();
-  return `${driver.name} has ${done.meta.changes} more stop${done.meta.changes === 1 ? "" : "s"}. Text them the route when you're ready.`;
+  const open = leg === "pickup"
+    ? await store.tickets(c.env.DB, "WHERE o.status = 'confirmed' AND o.pickup_driver_id IS NULL AND o.pickup_date = ? ORDER BY o.zip, o.id LIMIT 90", date)
+    : await store.tickets(c.env.DB, "WHERE o.status = 'ready' AND o.delivery_driver_id IS NULL ORDER BY o.zip, o.id LIMIT 90");
+  const { told } = await tellingDrivers(c.env, open, async () => {
+    for (const t of open) {
+      await c.env.DB.prepare(leg === "pickup"
+        ? "UPDATE orders SET pickup_driver_id = ? WHERE id = ? AND status = 'confirmed' AND pickup_driver_id IS NULL"
+        : "UPDATE orders SET delivery_driver_id = ? WHERE id = ? AND status = 'ready' AND delivery_driver_id IS NULL").bind(driver.id, t.id).run();
+    }
+  });
+  return `${driver.name} has ${open.length} more stop${open.length === 1 ? "" : "s"}. ${told.length ? "We emailed them the route." : "Text them the route when you're ready."}`;
 }));
 
 /** Reads a weigh-in form: pounds, dollars to add or take off, and why. */
@@ -406,9 +417,14 @@ desk.get("/orders/:id{[0-9]+}/check", async (c) => {
   }
 });
 
+const names = (list: string[]) => list.join(" and ");
 desk.post("/orders/:id{[0-9]+}/:act", (c) => act(c, "/dispatch", async () => {
   const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
   if (!t) throw new Problem("That ticket doesn't exist.");
+  const { result, told } = await tellingDrivers(c.env, [t], () => orderAction(c, t));
+  return [result, told.length ? `We emailed ${names(told)} about the route.` : ""].filter(Boolean).join(" ");
+}));
+async function orderAction(c: C, t: store.Ticket): Promise<string | void> {
   const who = c.get("staff").name;
   const f = await form(c);
   const name = `${t.name}, ticket ${ticketNo(t.id)}`;
@@ -465,7 +481,7 @@ desk.post("/orders/:id{[0-9]+}/:act", (c) => act(c, "/dispatch", async () => {
     }
     default: throw new Problem("Unknown action.");
   }
-}));
+}
 
 desk.get("/plans", async (c) => {
   const { results } = await c.env.DB
@@ -485,27 +501,39 @@ desk.post("/plans/:id{[0-9]+}/:act{approve|start|cancel}", (c) => act(c, "/dispa
       await store.startPlan(c.env, s);
       return `${s.name}'s plan is on. The first pickup is on the board.`;
     default: {
-      const ends = await store.cancelPlan(c.env, s, c.get("staff").name);
+      const { result: ends, told: drivers } = await tellingDrivers(c.env, await planStops(c.env.DB, s.id), () => store.cancelPlan(c.env, s, c.get("staff").name));
       const told = (await tellPlan(c.env, s.id, "cancelled")) ? " We emailed them." : " Let them know.";
-      return (ends ? `${s.name}'s plan ends ${shortDate(ends)}.` : `${s.name}'s plan is cancelled.`) + told;
+      return (ends ? `${s.name}'s plan ends ${shortDate(ends)}.` : `${s.name}'s plan is cancelled.`) + told + (drivers.length ? ` We emailed ${names(drivers)} about the route.` : "");
     }
   }
 }));
 
 desk.get("/drivers", async (c) => c.html(doc(<ui.Drivers staff={c.get("staff")} flash={flash(c)} drivers={await activeDrivers(c.env.DB)} stops={await stopCounts(c.env.DB)} site={c.env.SITE_URL} />)));
 desk.post("/drivers", (c) => act(c, "/dispatch/drivers", async () => {
-  const f = await form(c);
+  const d = typedDriver(await form(c));
+  const row = await c.env.DB.prepare("INSERT INTO drivers (name, phone, email, token) VALUES (?, ?, ?, ?) RETURNING id").bind(d.name, d.phone, d.email, token()).first<{ id: number }>();
+  return `${d.name} is added. ${(await welcomeDriver(c.env, row!.id)) ? "We emailed them their route link." : "Text them their route link."}`;
+}));
+function typedDriver(f: FormData) {
   const name = text(f, "name", 60);
   const phone = cleanPhone(text(f, "phone"));
+  const email = text(f, "email", 120).toLowerCase();
   if (!name || !phone) throw new Problem("Enter the driver's name and a 10-digit mobile number.");
-  await c.env.DB.prepare("INSERT INTO drivers (name, phone, token) VALUES (?, ?, ?)").bind(name, phone, token()).run();
-  return `${name} is added.`;
-}));
-desk.post("/drivers/:id{[0-9]+}/:act{newlink|remove}", (c) => act(c, "/dispatch/drivers", async () => {
+  if (email && !EMAIL.test(email)) throw new Problem("Check the driver's email address, or leave it blank.");
+  return { name, phone, email };
+}
+desk.post("/drivers/:id{[0-9]+}/:act{save|newlink|remove}", (c) => act(c, "/dispatch/drivers", async () => {
   const id = Number(c.req.param("id"));
+  if (c.req.param("act") === "save") {
+    const d = typedDriver(await form(c));
+    const old = await c.env.DB.prepare("SELECT * FROM drivers WHERE id = ? AND active = 1").bind(id).first<Driver>();
+    if (!old) throw new Problem("That driver was removed.");
+    await c.env.DB.prepare("UPDATE drivers SET name = ?, phone = ?, email = ? WHERE id = ?").bind(d.name, d.phone, d.email, id).run();
+    return `${d.name} is saved.${d.email && d.email !== old.email && (await welcomeDriver(c.env, id)) ? " We emailed them their route link." : ""}`;
+  }
   if (c.req.param("act") === "newlink") {
     await c.env.DB.prepare("UPDATE drivers SET token = ? WHERE id = ?").bind(token(), id).run();
-    return "New link made. Text it to them.";
+    return (await welcomeDriver(c.env, id)) ? "New link made. We emailed it to them." : "New link made. Text it to them.";
   }
   await c.env.DB.batch([
     c.env.DB.prepare("UPDATE drivers SET active = 0, token = ? WHERE id = ?").bind(token(), id),
@@ -530,7 +558,7 @@ desk.get("/history", async (c) => {
 });
 
 const people = async (db: D1Database) => (await db.prepare("SELECT * FROM staff ORDER BY name").all<Staff>()).results;
-desk.get("/settings", async (c) => c.html(doc(<ui.SettingsPage staff={c.get("staff")} flash={flash(c)} s={await getSettings(c.env.DB)} people={await people(c.env.DB)} cards={stripeOn(c.env)} />)));
+desk.get("/settings", async (c) => c.html(doc(<ui.SettingsPage ownerEmail={c.env.ALERT_EMAIL} staff={c.get("staff")} flash={flash(c)} s={await getSettings(c.env.DB)} people={await people(c.env.DB)} cards={stripeOn(c.env)} />)));
 
 desk.post("/settings", (c) => act(c, "/dispatch/settings", async () => {
   const f = await form(c);
@@ -551,6 +579,10 @@ desk.post("/settings", (c) => act(c, "/dispatch/settings", async () => {
   const rawPhone = text(f, "phone");
   const phone = rawPhone ? cleanPhone(rawPhone) : "";
   if (phone === null) throw new Problem("Enter a 10-digit business phone, or leave it blank.");
+  const alerts = [...new Set(text(f, "alert_emails", 1000).toLowerCase().split(/[\s,;]+/).filter(Boolean))];
+  const badEmail = alerts.find((e) => !EMAIL.test(e));
+  if (badEmail) throw new Problem(`"${badEmail}" isn't an email address.`);
+  if (alerts.length > 10) throw new Problem("Alerts can go to 10 people at most.");
   const rate = cents("rate", "the price per pound");
   if (!rate) throw new Problem("The price per pound can't be zero.");
   await saveSettings(c.env.DB, {
@@ -570,6 +602,7 @@ desk.post("/settings", (c) => act(c, "/dispatch/settings", async () => {
     closed_dates: [...new Set(closed)].sort(),
     taking_bookings: text(f, "taking_bookings") === "yes",
     phone,
+    alert_emails: alerts,
   });
   return "Saved. The website is updated.";
 }));
@@ -581,7 +614,7 @@ desk.post("/people", async (c) => {
   if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return c.redirect(`/dispatch/settings?bad=${encodeURIComponent("Enter a name and a working email.")}`, 303);
   const added = await c.env.DB.prepare("INSERT INTO staff (email, name) VALUES (?, ?) ON CONFLICT (email) DO UPDATE SET name = excluded.name RETURNING *").bind(email, name).first<Staff>();
   const url = await passwordLink(c.env, added!.id, 72);
-  return c.html(doc(<ui.SettingsPage staff={c.get("staff")} flash={{}} s={await getSettings(c.env.DB)} people={await people(c.env.DB)} cards={stripeOn(c.env)} invite={{ name, url }} />));
+  return c.html(doc(<ui.SettingsPage ownerEmail={c.env.ALERT_EMAIL} staff={c.get("staff")} flash={{}} s={await getSettings(c.env.DB)} people={await people(c.env.DB)} cards={stripeOn(c.env)} invite={{ name, url }} />));
 });
 desk.post("/people/:id{[0-9]+}/remove", (c) => act(c, "/dispatch/settings", async () => {
   const id = Number(c.req.param("id"));

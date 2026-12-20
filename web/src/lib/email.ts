@@ -1,4 +1,5 @@
 import type { Env } from "../env.ts";
+import { getSettings } from "./settings.ts";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
@@ -58,5 +59,15 @@ export async function sendMail(env: Env, m: Mail, x: Extra = {}): Promise<boolea
   }
 }
 
-export const alertOwner = (env: Env, subject: string, lines: string[], path = "/dispatch") =>
-  sendMail(env, { to: env.ALERT_EMAIL, subject, lines, button: { label: "Open the dispatch board", url: env.SITE_URL + path } });
+/** Tells everyone on the alert list in Settings. Only people who can sign in get a link to the board. */
+export async function alertOwner(env: Env, subject: string, lines: string[], path = "/dispatch") {
+  try {
+    const { alert_emails } = await getSettings(env.DB);
+    const staff = (await env.DB.prepare("SELECT email FROM staff").all<{ email: string }>()).results.map((s) => s.email);
+    const button = { label: "Open the dispatch board", url: env.SITE_URL + path };
+    await Promise.all((alert_emails.length ? alert_emails : [env.ALERT_EMAIL]).map((to) =>
+      sendMail(env, { to, subject, lines, ...(to === env.ALERT_EMAIL || staff.includes(to) ? { button } : {}) })));
+  } catch (e) {
+    console.error("alert failed", subject, e);
+  }
+}

@@ -13,7 +13,7 @@ export type OrderStatus = "new" | "confirmed" | "picked_up" | "ready" | "deliver
 export interface Customer {
   id: number; phone: string; name: string; email: string; referral_code: string; credit_cents: number; stripe_customer_id: string | null;
 }
-export interface Driver { id: number; name: string; phone: string; token: string; active: number }
+export interface Driver { id: number; name: string; phone: string; email: string; token: string; active: number }
 export interface Subscription {
   id: number; token: string; customer_id: number; status: "checkout" | "requested" | "active" | "ending" | "cancelled";
   plan_id: string; plan_name: string; price_cents: number; included_lb: number; rate_cents: number; next_date: string;

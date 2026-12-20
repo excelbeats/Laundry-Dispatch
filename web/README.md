@@ -35,6 +35,13 @@ The live key is set once with `npx wrangler secret put STRIPE_SECRET_KEY`. A tes
 - A saved card is reused only on the device that saved it. Knowing someone's phone number never reaches their card.
 - With no Stripe key set, none of this shows, and customers are told we'll text them how to pay.
 
+## Alerts
+
+- **The people in Settings > Alerts** get an email about every new booking, plan request, cancellation, declined card and odd weight.
+  If the list is empty, alerts go to `ALERT_EMAIL`. Only people who can sign in get a link to the board in it.
+- **Drivers with an email** hear when a stop is added to their route, moved or dropped, whoever caused it. Giving a driver a whole day is one email.
+  Drivers without an email are texted by hand from the Drivers page.
+
 ## Emails
 
 Cloudflare Email Sending delivers them from `orders@laundrydispatch.com`, and replies go to `CONTACT_EMAIL`. The wording is in

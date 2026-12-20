@@ -1,7 +1,7 @@
 import { money, pounds } from "../../public/js/pricing.js";
 import { windowName } from "./area.ts";
 import { dayName, longDate, shortDate } from "./dates.ts";
-import type { Subscription, Ticket } from "./store.ts";
+import type { Driver, Subscription, Ticket } from "./store.ts";
 
 // What each customer email says. No sending happens here, so the wording can be tested.
 
@@ -150,3 +150,54 @@ export function planLetter(news: PlanNews, s: Subscription, name: string, site: 
       };
   }
 }
+
+// ---------- drivers ----------
+
+export type StopNews = "added" | "moved" | "dropped";
+type Stop = { leg: "pickup" | "delivery"; driver: number };
+
+/** Who is due to drive to this ticket right now, if anyone. */
+const stopOf = (t: Ticket): Stop | null =>
+  t.status === "confirmed" && t.pickup_driver_id ? { leg: "pickup", driver: t.pickup_driver_id }
+    : t.status === "ready" && t.delivery_driver_id ? { leg: "delivery", driver: t.delivery_driver_id }
+    : null;
+
+/** What changed for a driver between two looks at the same ticket. Doing the stop isn't news. */
+export function stopChanges(before: Ticket, after: Ticket): { driver: number; news: StopNews; leg: Stop["leg"] }[] {
+  const b = stopOf(before);
+  const a = stopOf(after);
+  const same = a && b && a.driver === b.driver && a.leg === b.leg;
+  if (same) return a.leg === "pickup" && (before.pickup_date !== after.pickup_date || before.pickup_window !== after.pickup_window) ? [{ ...a, news: "moved" }] : [];
+  const done = b && (b.leg === "pickup" ? ["picked_up", "ready", "delivered"] : ["delivered"]).includes(after.status);
+  return [...(b && !done ? [{ ...b, news: "dropped" as const }] : []), ...(a ? [{ ...a, news: "added" as const }] : [])];
+}
+
+/** One email for everything that changed in one go. */
+export function driverLetter(d: Pick<Driver, "name" | "token">, news: StopNews, leg: Stop["leg"], stops: Ticket[], site: string): Omit<Letter, "kind"> {
+  const t = stops[0]!;
+  const n = stops.length;
+  const place = (x: Ticket) => `${x.address}${x.unit ? ` ${x.unit}` : ""}`;
+  const when = (x: Ticket) => (leg === "pickup" ? `${shortDate(x.pickup_date)}${time(x.pickup_window)}` : "Ready now");
+  const many = `${n} ${leg === "pickup" ? "pickups" : "deliveries"}`;
+  const subject = {
+    added: n > 1 ? `${many} added to your route` : `New ${leg}: ${leg === "pickup" ? `${shortDate(t.pickup_date)}, ` : ""}${place(t)}`,
+    moved: n > 1 ? `${many} moved` : `Pickup moved to ${shortDate(t.pickup_date)}: ${place(t)}`,
+    dropped: n > 1 ? `${many} taken off your route` : `Don't go: ${leg} at ${place(t)}`,
+  }[news];
+  const line = {
+    added: n > 1 ? `You have ${many} to do.` : `You have a new ${leg}.`,
+    moved: n > 1 ? "These pickups have a new time." : "This pickup has a new time.",
+    dropped: n > 1 ? "These stops were cancelled, skipped or given to someone else, so you don't need to go." : "This stop was cancelled, skipped or given to someone else, so you don't need to go.",
+  }[news];
+  return {
+    subject, lines: [hello(d.name), line],
+    facts: n > 1 ? stops.map((x) => [x.name, `${when(x)}, ${place(x)}`]) : [["Customer", t.name], ["When", when(t)], ["Where", place(t)]],
+    button: { label: "Open your route", url: `${site}/run/${d.token}` },
+  };
+}
+
+export const driverWelcome = (d: Pick<Driver, "name" | "token">, site: string): Omit<Letter, "kind"> => ({
+  subject: "Your Laundry Dispatch route link",
+  lines: [hello(d.name), "This link is your route. It always shows your latest stops, directions and where to enter the weight. Save it on your phone, and don't share it.", "We'll email you when a stop is added, moved or dropped."],
+  button: { label: "Open your route", url: `${site}/run/${d.token}` },
+});

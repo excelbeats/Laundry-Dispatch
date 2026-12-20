@@ -339,18 +339,24 @@ export const Drivers = (p: { staff: Staff; flash: Flash; drivers: Driver[]; stop
   <Shell tab="drivers" staff={p.staff} flash={p.flash}>
     <section class="block">
       <h2>Drivers</h2>
-      <p class="sub">Drivers don't need an account. Text them their route link and it always shows their latest stops.</p>
+      <p class="sub">Drivers don't need an account. Their route link always shows their latest stops. Add an email and they hear about new, moved and cancelled stops by themselves.</p>
       <div class="grid-cards">
         {p.drivers.map((d) => (
           <article class="ticket card">
             <div class="ticket-head"><span class="ticket-title">{d.name}</span></div>
-            <p class="card-meta"><span>{showPhone(d.phone)}</span><span>{p.stops[d.id] ?? 0} open stop{p.stops[d.id] === 1 ? "" : "s"}</span></p>
+            <p class="card-meta"><span>{showPhone(d.phone)}</span><span>{d.email || "No email, so text them"}</span><span>{p.stops[d.id] ?? 0} open stop{p.stops[d.id] === 1 ? "" : "s"}</span></p>
             <div class="card-next">
               <a class="btn btn-s" href={smsLink(d.phone, driverText(d, p.site, p.stops[d.id] ?? 0))}>Text the route</a>
               <a class="btn btn-s btn-line" href={`/run/${d.token}`} target="_blank">See their route</a>
             </div>
             <details class="card-more">
-              <summary>More</summary>
+              <summary>Change details</summary>
+              <form method="post" action={`/dispatch/drivers/${d.id}/save`} class="driver-edit">
+                <label class="field">Name<input name="name" maxlength={60} value={d.name} required /></label>
+                <label class="field">Mobile number<input name="phone" type="tel" maxlength={20} value={showPhone(d.phone)} required /></label>
+                <label class="field">Email for stop alerts<input name="email" type="email" maxlength={120} value={d.email} /></label>
+                <button class="btn btn-s">Save</button>
+              </form>
               <div class="more-row">
                 <form method="post" action={`/dispatch/drivers/${d.id}/newlink`} data-ask={`Give ${d.name} a new link? The old one stops working.`}><button class="mini">New link</button></form>
                 <form method="post" action={`/dispatch/drivers/${d.id}/remove`} data-ask={`Remove ${d.name}? Their link stops working and their open stops go back to you.`}><button class="mini mini-bad">Remove</button></form>
@@ -366,6 +372,7 @@ export const Drivers = (p: { staff: Staff; flash: Flash; drivers: Driver[]; stop
       <form method="post" action="/dispatch/drivers" class="inline-form">
         <label class="field">Name<input name="name" maxlength={60} required /></label>
         <label class="field">Mobile number<input name="phone" type="tel" maxlength={20} required /></label>
+        <label class="field">Email for stop alerts <small>Optional</small><input name="email" type="email" maxlength={120} /></label>
         <button class="btn">Add driver</button>
       </form>
     </section>
@@ -404,7 +411,7 @@ export const History = (p: { staff: Staff; flash: Flash; list: T[]; q: string; m
 
 const dollars = (c: number) => (c % 100 ? (c / 100).toFixed(2) : String(c / 100));
 
-export const SettingsPage = (p: { staff: Staff; flash: Flash; s: Settings; people: Staff[]; cards: boolean; invite?: { name: string; url: string } }) => {
+export const SettingsPage = (p: { staff: Staff; flash: Flash; s: Settings; people: Staff[]; cards: boolean; ownerEmail: string; invite?: { name: string; url: string } }) => {
   const { s } = p;
   const Money = (f: { name: string; label: string; cents: number; hint?: string }) => (
     <label class="field">{f.label}{f.hint && <small>{f.hint}</small>}<span class="dollar"><input name={f.name} inputmode="decimal" value={dollars(f.cents)} required /></span></label>
@@ -446,6 +453,10 @@ export const SettingsPage = (p: { staff: Staff; flash: Flash; s: Settings; peopl
               <label class="field">Pounds included<input name={`plan_lb_${pl.id}`} inputmode="numeric" value={String(pl.included_lb)} required /></label>
             </fieldset>
           ))}
+        </section>
+        <section class="block">
+          <h2>Alerts</h2>
+          <label class="field">Who gets an email about new bookings, cancellations and card problems? <small>One address per line. Drivers hear about their own stops separately, from the Drivers page.</small><textarea name="alert_emails" rows={3} autocapitalize="off" spellcheck={false}>{(s.alert_emails.length ? s.alert_emails : [p.ownerEmail]).join("\n")}</textarea></label>
         </section>
         <section class="block">
           <h2>Contact</h2>

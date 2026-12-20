@@ -15,6 +15,8 @@ export interface Settings {
   free_first_fee_spots: number;
   referral_cents: number;
   phone: string;
+  /** Everyone who hears about bookings and problems. Empty means ALERT_EMAIL only. */
+  alert_emails: string[];
 }
 
 export const DEFAULTS: Settings = {
@@ -33,6 +35,7 @@ export const DEFAULTS: Settings = {
   free_first_fee_spots: 10,
   referral_cents: 1000,
   phone: "",
+  alert_emails: [],
 };
 
 export async function getSettings(db: D1Database): Promise<Settings> {
