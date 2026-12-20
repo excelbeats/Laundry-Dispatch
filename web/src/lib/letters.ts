@@ -1,4 +1,4 @@
-import { money, pounds } from "../../public/js/pricing.js";
+import { load, money } from "../../public/js/pricing.js";
 import { windowName } from "./area.ts";
 import { dayName, longDate, shortDate } from "./dates.ts";
 import type { Driver, Subscription, Ticket } from "./store.ts";
@@ -37,9 +37,9 @@ export function ticketLetter(news: TicketNews, t: Ticket, site: string, cards: b
   const cardPlan = Boolean(t.subscription_id && t.stripe_subscription_id);
   const onFile = due && t.card_state === "saved"; // it charges by itself
   const pay = due && cards && !onFile ? { label: `Pay ${money(total)}`, url } : open;
-  const bill: [string, string][] = [["Ticket", `No. ${no}`], ["Weight", pounds(t.weight_lb ?? 0)], ...(cardPlan && !due ? [] : [["Total", money(total)] as [string, string]])];
+  const bill: [string, string][] = [["Ticket", `No. ${no}`], ["Weight", load(t.weight_lb ?? 0, t.comforters)], ...(cardPlan && !due ? [] : [["Total", money(total)] as [string, string]])];
   const howToPay = onFile ? `We'll charge your ${t.card_label}.` : due ? (cards ? "You can pay by card from your ticket." : "We'll text you how to pay.")
-    : cardPlan ? (total > 0 ? `You went over your plan's pounds this week, so ${money(total)} goes on your next bill.` : "It's all covered by your plan.")
+    : cardPlan ? (total > 0 ? `${t.comforters ? "You had extras" : "You went over your plan's pounds"} this week, so ${money(total)} goes on your next bill.` : "It's all covered by your plan.")
     : total > 0 ? "It's already paid." : "There's nothing to pay.";
 
   switch (news) {
@@ -90,7 +90,7 @@ export function ticketLetter(news: TicketNews, t: Ticket, site: string, cards: b
       return {
         kind: "paid", subject: `Receipt: ${money(total)} for ticket ${no}`,
         lines: [hi, t.card_state === "saved" && t.pay_method === "card" ? `We weighed your laundry and charged your ${t.card_label}. Thank you!` : "We got your payment. Thank you!"],
-        facts: [["Ticket", `No. ${no}`], ["Weight", pounds(t.weight_lb ?? 0)], ["Paid", `${money(total)}${t.pay_method && t.pay_method !== "other" ? ` by ${t.pay_method}` : ""}`]], button: open,
+        facts: [["Ticket", `No. ${no}`], ["Weight", load(t.weight_lb ?? 0, t.comforters)], ["Paid", `${money(total)}${t.pay_method && t.pay_method !== "other" ? ` by ${t.pay_method}` : ""}`]], button: open,
       };
     case "declined":
       return {

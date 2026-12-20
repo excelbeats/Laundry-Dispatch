@@ -1,5 +1,5 @@
 import type { Env } from "../env.ts";
-import { money, oneOff, planWeek, pounds, type Line, type Plan } from "../../public/js/pricing.js";
+import { comforters, load, money, planWeek, pounds, washLines, type Line, type Plan } from "../../public/js/pricing.js";
 import { CITIES, windowName, type CityId } from "./area.ts";
 import { addDays, hourNow, longDate, shortDate, today } from "./dates.ts";
 import { alertOwner } from "./email.ts";
@@ -16,7 +16,7 @@ export interface Customer {
 export interface Driver { id: number; name: string; phone: string; email: string; token: string; active: number }
 export interface Subscription {
   id: number; token: string; customer_id: number; status: "checkout" | "requested" | "active" | "ending" | "cancelled";
-  plan_id: string; plan_name: string; price_cents: number; included_lb: number; rate_cents: number; next_date: string;
+  plan_id: string; plan_name: string; price_cents: number; included_lb: number; rate_cents: number; comforter_cents: number; next_date: string;
   pickup_window: string; address: string; unit: string; city: CityId; zip: string; detergent: string; notes: string;
   referrer_id: number | null; referral_cents: number; ends_on: string | null; payment_problem: number;
   stripe_session_id: string | null; stripe_subscription_id: string | null; created_at: string; started_at: string | null; email: string;
@@ -25,6 +25,7 @@ export interface Order {
   id: number; token: string; customer_id: number; subscription_id: number | null; status: OrderStatus;
   pickup_date: string; pickup_window: string; address: string; unit: string; city: CityId; zip: string; detergent: string; notes: string;
   est_lb: number | null; rate_cents: number; min_cents: number; fee_cents: number; fee_waived: number; included_lb: number; plan_cents: number;
+  comforters: number; comforter_cents: number;
   referrer_id: number | null; referral_cents: number; referral_paid: number; credit_cents: number; adjust_cents: number; adjust_note: string;
   bags: number | null; weight_lb: number | null; total_cents: number | null; pay_status: "unpaid" | "paid"; pay_method: string | null;
   stripe_session_id: string | null; stripe_invoice_item_id: string | null;
@@ -69,18 +70,18 @@ const logEvent = (db: D1Database, orderId: number, who: string, what: string) =>
 
 // ---------- the bill ----------
 
-type Billable = Pick<Order, "subscription_id" | "rate_cents" | "min_cents" | "fee_cents" | "fee_waived" | "included_lb" | "plan_cents" | "referral_cents" | "credit_cents" | "adjust_cents" | "adjust_note">;
+type Billable = Pick<Order, "subscription_id" | "comforters" | "comforter_cents" | "rate_cents" | "min_cents" | "fee_cents" | "fee_waived" | "included_lb" | "plan_cents" | "referral_cents" | "credit_cents" | "adjust_cents" | "adjust_note">;
 
-/** Every line on a ticket for a given weight. Used for estimates and for the final total. */
+/** Every line on a ticket for a given weight and its comforters. Used for estimates and for the final total. */
 export function bill(o: Billable, lb: number, planName = "Weekly"): { lines: Line[]; total: number } {
   const lines: Line[] = [];
   if (o.subscription_id) {
     const week = planWeek(lb, { price_cents: o.plan_cents, included_lb: o.included_lb }, o.rate_cents);
     if (o.plan_cents) lines.push({ label: `${planName} plan, this week`, cents: o.plan_cents });
     if (week.extra) lines.push({ label: `${pounds(week.extraLb)} over your plan`, cents: week.extra });
+    if (o.comforters) lines.push({ label: comforters(o.comforters), cents: o.comforters * o.comforter_cents });
   } else {
-    const q = oneOff(lb, o);
-    lines.push({ label: q.atMinimum ? "Wash and fold, minimum order" : `Wash and fold, ${pounds(lb)}`, cents: q.wash });
+    lines.push(...washLines(lb, o, o.comforters));
     lines.push({ label: "Pickup and delivery", cents: o.fee_cents });
     if (o.fee_waived) lines.push({ label: "First pickup fee waived", cents: -o.fee_cents });
   }
@@ -100,7 +101,7 @@ export function bill(o: Billable, lb: number, planName = "Weekly"): { lines: Lin
 
 export interface Booking {
   name: string; phone: string; email: string; address: string; unit: string; city: CityId; zip: string;
-  date: string; window: string; detergent: string; notes: string; est_lb: number | null; referral: string;
+  date: string; window: string; detergent: string; notes: string; est_lb: number | null; comforters: number; referral: string;
 }
 
 /** How many "first pickup fee waived" spots are left. */
@@ -154,10 +155,10 @@ export async function bookOneOff(env: Env, s: Settings, b: Booking, card: stripe
   // A new booking replaces one they left without a card.
   await env.DB.prepare("UPDATE orders SET status = 'cancelled' WHERE customer_id = ? AND card_state = 'needed' AND status = 'new'").bind(customer.id).run();
   const row = await env.DB
-    .prepare(`INSERT INTO orders (token, customer_id, status, pickup_date, pickup_window, address, unit, city, zip, detergent, notes, est_lb,
+    .prepare(`INSERT INTO orders (token, customer_id, status, pickup_date, pickup_window, address, unit, city, zip, detergent, notes, est_lb, comforters, comforter_cents,
       rate_cents, min_cents, fee_cents, fee_waived, referrer_id, referral_cents, email,
-      card_state, card_id, card_customer, card_label) VALUES (?,?,'new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id, token`)
-    .bind(token(), customer.id, b.date, b.window, b.address, b.unit, b.city, b.zip, b.detergent, b.notes, b.est_lb,
+      card_state, card_id, card_customer, card_label) VALUES (?,?,'new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id, token`)
+    .bind(token(), customer.id, b.date, b.window, b.address, b.unit, b.city, b.zip, b.detergent, b.notes, b.est_lb, b.comforters, s.comforter_cents,
       s.rate_cents, s.min_cents, s.fee_cents, waive ? 1 : 0, referrer?.id ?? null, referrer ? s.referral_cents : 0, b.email,
       !cards ? "" : card ? "saved" : "needed", card?.id ?? null, card?.customer ?? null, card?.label ?? "")
     .first<{ id: number; token: string }>();
@@ -171,6 +172,7 @@ export async function announce(env: Env, t: Ticket) {
     alertOwner(env, `New pickup: ${t.name}, ${shortDate(t.pickup_date)}`, [
       `${t.name}, ${showPhone(t.phone)}, asked for a one-off pickup.`,
       `${longDate(t.pickup_date)}, ${windowName(t.pickup_window).toLowerCase()}, ${fullAddress(t)}.`,
+      ...(t.comforters ? [`They're sending ${comforters(t.comforters)}.`] : []),
       ...(t.card_label ? [`Card on file: ${t.card_label}. It's charged when the weight goes in.`] : []),
       ...(t.notes ? [`Notes: ${t.notes}`] : []),
     ]),
@@ -219,9 +221,9 @@ export async function bookPlan(env: Env, s: Settings, plan: Plan, b: Booking): P
   const { customer, isNew } = await findOrMakeCustomer(env.DB, b);
   const referrer = await findReferrer(env.DB, b.referral, customer, isNew);
   const sub = await env.DB
-    .prepare(`INSERT INTO subscriptions (token, customer_id, status, plan_id, plan_name, price_cents, included_lb, rate_cents, next_date, pickup_window,
-      address, unit, city, zip, detergent, notes, referrer_id, referral_cents, email) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`)
-    .bind(token(), customer.id, "requested", plan.id, plan.name, plan.price_cents, plan.included_lb, s.rate_cents,
+    .prepare(`INSERT INTO subscriptions (token, customer_id, status, plan_id, plan_name, price_cents, included_lb, rate_cents, comforter_cents, next_date, pickup_window,
+      address, unit, city, zip, detergent, notes, referrer_id, referral_cents, email) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`)
+    .bind(token(), customer.id, "requested", plan.id, plan.name, plan.price_cents, plan.included_lb, s.rate_cents, s.comforter_cents,
       b.date, b.window, b.address, b.unit, b.city, b.zip, b.detergent, b.notes, referrer?.id ?? null, referrer ? s.referral_cents : 0, b.email)
     .first<Subscription>();
   return { sub: sub!, customer };
@@ -271,9 +273,9 @@ export async function fillPlans(env: Env, onlyId?: number) {
       work.push(
         env.DB
           .prepare(`INSERT OR IGNORE INTO orders (token, customer_id, subscription_id, status, pickup_date, pickup_window, address, unit, city, zip, detergent, notes,
-            rate_cents, included_lb, plan_cents, referral_cents, email) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            rate_cents, comforter_cents, included_lb, plan_cents, referral_cents, email) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .bind(token(), s.customer_id, s.id, isFirst ? "new" : "confirmed", next, s.pickup_window, s.address, s.unit, s.city, s.zip, s.detergent, s.notes,
-            s.rate_cents, s.included_lb, s.stripe_subscription_id ? 0 : s.price_cents, isFirst && !s.stripe_subscription_id ? s.referral_cents : 0, s.email),
+            s.rate_cents, s.comforter_cents, s.included_lb, s.stripe_subscription_id ? 0 : s.price_cents, isFirst && !s.stripe_subscription_id ? s.referral_cents : 0, s.email),
       );
       isFirst = false;
       next = addDays(next, 7);
@@ -406,55 +408,57 @@ export async function stepBack(env: Env, t: Ticket, who: string) {
 
 /** A weigh-in, priced but not saved. The screens show this before anyone taps the button that charges. */
 export interface Priced {
-  lb: number; total: number; lines: Line[]; adjust: number; note: string; credit: number; available: number; onStripePlan: boolean;
+  lb: number; comforters: number; total: number; lines: Line[]; adjust: number; note: string; credit: number; available: number; onStripePlan: boolean;
   /** Going back to the card, when a paid ticket is corrected. */
   refund: number;
 }
 const paidByCard = (t: Order) => t.pay_status === "paid" && t.pay_method === "card" && Boolean(t.stripe_payment_id);
 
-export async function priceWeight(env: Env, t: Ticket, lb: number, adjust: number, note: string): Promise<Priced> {
-  if (!(lb > 0 && lb <= 500)) throw new Problem("Enter a weight between 0.1 and 500 pounds.");
+export async function priceWeight(env: Env, t: Ticket, lb: number, n: number, adjust: number, note: string): Promise<Priced> {
+  if (!(lb >= 0 && lb <= 500) || (!lb && !n)) throw new Problem("Enter a weight between 0.1 and 500 pounds.");
   if (!["picked_up", "ready", "delivered"].includes(t.status)) throw new Problem("Mark it picked up before entering a weight.");
   if (t.charging) throw new Problem("Their card is being charged right now. Give it a few minutes, then refresh.");
   const onStripePlan = Boolean(t.plan_status === "active" && t.stripe_subscription_id && t.stripe_customer_id);
   if (t.pay_status === "paid" && t.pay_method !== "plan" && t.total_cents && !paidByCard(t)) throw new Problem("This ticket is already paid, so the weight is locked.");
-  if (!onStripePlan && t.stripe_invoice_item_id) throw new Problem("The extra pounds were already billed, so the weight is locked.");
+  if (!onStripePlan && t.stripe_invoice_item_id) throw new Problem("The extras were already billed, so the weight is locked.");
   const customer = (await customerById(env.DB, t.customer_id))!;
   const available = customer.credit_cents + t.credit_cents; // give back what an earlier weigh-in used
-  const fresh = { ...t, credit_cents: 0, adjust_cents: onStripePlan ? 0 : adjust, adjust_note: note };
+  const fresh = { ...t, comforters: n, credit_cents: 0, adjust_cents: onStripePlan ? 0 : adjust, adjust_note: note };
   const before = bill(fresh, lb).total;
   const credit = onStripePlan ? 0 : Math.min(available, before);
   const total = before - credit;
   if (paidByCard(t) && total > t.total_cents!) throw new Problem(`They already paid ${money(t.total_cents!)}, and this comes to ${money(total)}. A paid total can only go down.`);
   return {
-    lb, total, adjust: fresh.adjust_cents, note, credit, available, onStripePlan, refund: paidByCard(t) ? t.total_cents! - total : 0,
+    lb, comforters: n, total, adjust: fresh.adjust_cents, note, credit, available, onStripePlan, refund: paidByCard(t) ? t.total_cents! - total : 0,
     lines: bill({ ...fresh, credit_cents: credit }, lb, t.plan_name ?? undefined).lines,
   };
 }
 
-/** More than double what the customer expected. Likely a typo, so a driver can't charge it. */
-export const tooHeavy = (t: Ticket, lb: number) => lb > Math.max(40, 2 * (t.subscription_id ? t.included_lb : t.est_lb ?? 30));
+/** More than double the pounds the customer expected, or a pile of comforters they didn't mention. Likely a typo, so a driver can't charge it. */
+export const tooHeavy = (t: Ticket, lb: number, n = t.comforters) =>
+  lb > Math.max(40, 2 * (t.subscription_id ? t.included_lb : t.est_lb ?? 30)) || n > t.comforters + 2;
 
 /** Saves the weight and total, then charges the card on file. Returns what happened, for whoever typed it. */
 export async function weighAndCharge(env: Env, t: Ticket, w: Priced, who: string): Promise<string> {
+  const what = load(w.lb, w.comforters);
   if (w.refund > 0) {
     await refundDown(env, t, w, who);
-    return `${pounds(w.lb)} saved and ${money(w.refund)} refunded to their card.`;
+    return `${what} saved and ${money(w.refund)} refunded to their card.`;
   }
   if (paidByCard(t)) {
-    await env.DB.prepare("UPDATE orders SET weight_lb = ? WHERE id = ?").bind(w.lb, t.id).run();
-    return `${pounds(w.lb)} saved. The total didn't change.`;
+    await env.DB.prepare("UPDATE orders SET weight_lb = ?, comforters = ? WHERE id = ?").bind(w.lb, w.comforters, t.id).run();
+    return `${what} saved. The total didn't change.`;
   }
   await weigh(env, t, w, who);
-  if (w.onStripePlan) return w.total ? `${pounds(w.lb)} saved. ${money(w.total)} goes on their next bill.` : `${pounds(w.lb)} saved. It's covered by their plan.`;
-  if (!w.total) return `${pounds(w.lb)} saved. There's nothing to pay.`;
+  if (w.onStripePlan) return w.total ? `${what} saved. ${money(w.total)} goes on their next bill.` : `${what} saved. It's covered by their plan.`;
+  if (!w.total) return `${what} saved. There's nothing to pay.`;
   if (t.card_state === "saved" || t.card_state === "failed") {
     const result = await chargeSaved(env, t.id, who);
-    if (result !== "none") return `${pounds(w.lb)} saved. ${CHARGE_SAYS[result](w.total)}`;
+    if (result !== "none") return `${what} saved. ${CHARGE_SAYS[result](w.total)}`;
   }
   const corrected = (t.status === "ready" || t.status === "delivered") && t.total_cents !== w.total;
   const told = corrected ? ((await tellTicket(env, t.id, "total")) ? " We emailed them the new total." : " Text them the new total.") : "";
-  return `${pounds(w.lb)} saved, ${money(w.total)}.${told}`;
+  return `${what} saved, ${money(w.total)}.${told}`;
 }
 
 const CHARGE_SAYS = {
@@ -481,7 +485,7 @@ export async function chargeSaved(env: Env, id: number, who: string): Promise<"p
   try {
     const p = (unheard && (await stripe.findCharge(env, t.card_customer!, t.token, t.charge_tries))) || (await stripe.chargeCard(env, {
       customer: t.card_customer!, card: t.card_id!, cents, token: t.token, attempt: t.charge_tries,
-      description: `Laundry, ticket ${ticketNo(t.id)}, ${pounds(t.weight_lb ?? 0)}`,
+      description: `Laundry, ticket ${ticketNo(t.id)}, ${load(t.weight_lb ?? 0, t.comforters)}`,
     }, `charge-${t.token}-${t.charge_tries}`));
     if (p.status === "requires_payment_method" || p.status === "canceled") throw new stripe.StripeError("The card was declined.", "card_declined", 402);
     if (p.status !== "succeeded") return "waiting";
@@ -512,19 +516,19 @@ export async function chargeSaved(env: Env, id: number, who: string): Promise<"p
 async function refundDown(env: Env, t: Ticket, w: Priced, who: string) {
   await stripe.refund(env, t.stripe_payment_id!, w.refund, `refund-${t.token}-${w.total}`);
   const done = await env.DB
-    .prepare("UPDATE orders SET weight_lb = ?, adjust_cents = ?, adjust_note = ?, credit_cents = ?, total_cents = ?, refunded_cents = refunded_cents + ? WHERE id = ? AND total_cents = ?")
-    .bind(w.lb, w.adjust, w.note, w.credit, w.total, w.refund, t.id, t.total_cents)
+    .prepare("UPDATE orders SET weight_lb = ?, comforters = ?, adjust_cents = ?, adjust_note = ?, credit_cents = ?, total_cents = ?, refunded_cents = refunded_cents + ? WHERE id = ? AND total_cents = ?")
+    .bind(w.lb, w.comforters, w.adjust, w.note, w.credit, w.total, w.refund, t.id, t.total_cents)
     .run();
   if (!done.meta.changes) return; // a second tap
   await env.DB.batch([
     env.DB.prepare("UPDATE customers SET credit_cents = ? WHERE id = ?").bind(w.available - w.credit, t.customer_id),
-    logEvent(env.DB, t.id, who, `Corrected to ${pounds(w.lb)}, refunded ${money(w.refund)}`),
+    logEvent(env.DB, t.id, who, `Corrected to ${load(w.lb, w.comforters)}, refunded ${money(w.refund)}`),
   ]);
   await tellTicket(env, t.id, "refunded");
 }
 
 /** Records the real weight and works out the final total. Can be corrected until the ticket is paid. */
-async function weigh(env: Env, t: Ticket, { lb, total, adjust, note, credit, available, onStripePlan }: Priced, who: string) {
+async function weigh(env: Env, t: Ticket, { lb, comforters: n, total, lines, adjust, note, credit, available, onStripePlan }: Priced, who: string) {
   await closeCheckout(env, t);
 
   let invoiceItem: string | null = null;
@@ -533,11 +537,11 @@ async function weigh(env: Env, t: Ticket, { lb, total, adjust, note, credit, ava
       try {
         await stripe.removeFromNextBill(env, t.stripe_invoice_item_id);
       } catch {
-        throw new Problem("The extra pounds were already billed, so the weight is locked.");
+        throw new Problem("The extras were already billed, so the weight is locked.");
       }
     }
     if (total > 0) {
-      const item = await stripe.addToNextBill(env, t.stripe_customer_id!, t.stripe_subscription_id!, total, `Extra pounds, ticket ${ticketNo(t.id)} (${pounds(lb)})`);
+      const item = await stripe.addToNextBill(env, t.stripe_customer_id!, t.stripe_subscription_id!, total, `Ticket ${ticketNo(t.id)}: ${lines.map((l) => l.label).join(", ")}`);
       invoiceItem = item.id;
     }
   }
@@ -545,10 +549,10 @@ async function weigh(env: Env, t: Ticket, { lb, total, adjust, note, credit, ava
   await env.DB.batch([
     env.DB.prepare("UPDATE customers SET credit_cents = ? WHERE id = ?").bind(available - credit, t.customer_id),
     env.DB
-      .prepare(`UPDATE orders SET weight_lb = ?, adjust_cents = ?, adjust_note = ?, credit_cents = ?, total_cents = ?, stripe_invoice_item_id = ?, stripe_session_id = NULL,
+      .prepare(`UPDATE orders SET weight_lb = ?, comforters = ?, adjust_cents = ?, adjust_note = ?, credit_cents = ?, total_cents = ?, stripe_invoice_item_id = ?, stripe_session_id = NULL,
         pay_status = ?, pay_method = ?, paid_at = ${settled ? "datetime('now')" : "NULL"} WHERE id = ?`)
-      .bind(lb, adjust, note, credit, total, invoiceItem, settled ? "paid" : "unpaid", settled ? (onStripePlan ? "plan" : "credit") : null, t.id),
-    logEvent(env.DB, t.id, who, `Weighed ${pounds(lb)}, total ${money(total)}`),
+      .bind(lb, n, adjust, note, credit, total, invoiceItem, settled ? "paid" : "unpaid", settled ? (onStripePlan ? "plan" : "credit") : null, t.id),
+    logEvent(env.DB, t.id, who, `Weighed ${load(lb, n)}, total ${money(total)}`),
   ]);
 }
 
@@ -633,7 +637,7 @@ export async function paymentPage(env: Env, t: Ticket): Promise<string> {
   }
   const s = await stripe.createPayment(env, {
     token: t.token, number: ticketNo(t.id), cents: t.total_cents, email: t.email,
-    description: `${pounds(t.weight_lb ?? 0)} washed and folded, pickup and delivery`,
+    description: `${load(t.weight_lb ?? 0, t.comforters)} washed and folded, pickup and delivery`,
   });
   await env.DB.prepare("UPDATE orders SET stripe_session_id = ? WHERE id = ?").bind(s.id, t.id).run();
   return s.url!;

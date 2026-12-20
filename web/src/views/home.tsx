@@ -163,6 +163,7 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
               <ul>
                 <li>{price(s.min_cents)} minimum order</li>
                 <li>{price(s.fee_cents)} pickup and delivery</li>
+                <li>{price(s.comforter_cents)} per comforter</li>
               </ul>
               <a class="btn" href="/book?plan=one-off">Book a one-off</a>
             </div>
@@ -188,7 +189,7 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
               );
             })}
           </ul>
-          <p class="plans-note">Over your pounds one week? The extra is {price(s.rate_cents)} a pound, added to your next bill.</p>
+          <p class="plans-note">Over your pounds one week? The extra is {price(s.rate_cents)} a pound, added to your next bill. Comforters are {price(s.comforter_cents)} each.</p>
         </div>
       </section>
 
@@ -226,6 +227,10 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
             <div>
               <dt>Which detergent do you use?</dt>
               <dd>Scented or fragrance-free, your choice when you book. If you have allergies or sensitive skin, say so in the notes and we'll send you the ingredients first.</dd>
+            </div>
+            <div>
+              <dt>Do you wash comforters?</dt>
+              <dd>Yes, for {price(s.comforter_cents)} each instead of by the pound, because each one needs its own washer. Sheets and blankets go by the pound.</dd>
             </div>
             <div>
               <dt>Is there anything you don't wash?</dt>

@@ -1,7 +1,7 @@
 import { price } from "../../public/js/pricing.js";
 import { Contact, Page, type SiteInfo } from "./layout.tsx";
 
-const UPDATED = "December 19, 2026";
+const UPDATED = "December 20, 2026";
 
 export const Terms = ({ site, cards }: { site: SiteInfo; cards: boolean }) => {
   const s = site.settings;
@@ -13,7 +13,7 @@ export const Terms = ({ site, cards }: { site: SiteInfo; cards: boolean }) => {
         <h2>Booking</h2>
         <p>A booking is a request until we confirm it by text or email. We may need to suggest another day. Someone doesn't have to be home for pickup if you tell us where the bag will be.</p>
         <h2>One-off prices</h2>
-        <p>Wash and fold is {price(s.rate_cents)} a pound with a {price(s.min_cents)} minimum, plus {price(s.fee_cents)} per order for pickup and delivery. Any total shown before we weigh your laundry is an estimate. The final total uses the weight on our scale. You keep the prices shown when you booked, even if ours change later.</p>
+        <p>Wash and fold is {price(s.rate_cents)} a pound with a {price(s.min_cents)} minimum, plus {price(s.fee_cents)} per order for pickup and delivery. Comforters are {price(s.comforter_cents)} each instead of by the pound, and count toward the minimum. We count them when we weigh your laundry. Any total shown before we weigh your laundry is an estimate. The final total uses the weight on our scale. You keep the prices shown when you booked, even if ours change later.</p>
         {cards && (
           <>
             <h2>Paying for a one-off wash</h2>
@@ -22,7 +22,7 @@ export const Terms = ({ site, cards }: { site: SiteInfo; cards: boolean }) => {
           </>
         )}
         <h2>Weekly plans</h2>
-        <p>A plan covers one pickup a week up to the pounds listed for that plan, with delivery included. Pounds over the plan are charged at {price(s.rate_cents)} a pound on your next bill. Unused pounds don't carry over.</p>
+        <p>A plan covers one pickup a week up to the pounds listed for that plan, with delivery included. Pounds over the plan are charged at {price(s.rate_cents)} a pound on your next bill. Comforters aren't part of your pounds. They are {price(s.comforter_cents)} each, also on your next bill. Unused pounds don't carry over.</p>
         <p>Plans renew every week and your card is charged every week until you cancel. You can cancel online from your plan page at any time. Your plan then runs to the end of the week you've paid for, and you aren't charged again. If you skip a week by the day before pickup, we take that week off your next bill. We'll tell you before any change to the price of your plan.</p>
         <h2>Cancelling a pickup</h2>
         <p>You can cancel a one-off pickup for free from your ticket page any time before we collect it.</p>

@@ -31,6 +31,7 @@ The live key is set once with `npx wrangler secret put STRIPE_SECRET_KEY`. A tes
   charges the card and emails the receipt. Drivers can do this from their route link, up to double what the customer expected.
 - **Declined:** the customer gets a link to pay with another card, the owner gets an alert, and the board offers "Try the card again".
 - **Wrong weight:** correcting a paid ticket downward refunds the difference. A paid total never goes up.
+- **Comforters:** a price each (Settings), counted at the weigh-in and never weighed. They count toward the minimum, and on a plan they go on the next bill.
 - **Weekly plans:** Stripe bills the card every week, and extra pounds go on the next bill.
 - A saved card is reused only on the device that saved it. Knowing someone's phone number never reaches their card.
 - With no Stripe key set, none of this shows, and customers are told we'll text them how to pay.

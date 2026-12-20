@@ -1,5 +1,5 @@
 import type { Child } from "hono/jsx";
-import { money, pounds } from "../../public/js/pricing.js";
+import { comforters, load, money, pounds, price } from "../../public/js/pricing.js";
 import { CITIES, CITY_IDS, WINDOWS, detergentName, windowName } from "../lib/area.ts";
 import type { Staff } from "../env.ts";
 import { DAY_NAMES, addDays, relativeDay, shortDate, today } from "../lib/dates.ts";
@@ -127,6 +127,7 @@ const Card = ({ t, drivers, site, cards }: { t: T; drivers: Driver[]; site: stri
         <span>{relativeDay(t.pickup_date)}, {windowName(t.pickup_window).toLowerCase()}</span>
         <span>{t.plan_name ? `${t.plan_name} plan, up to ${pounds(t.included_lb)}` : `One-off${t.est_lb ? `, about ${pounds(t.est_lb)}` : ""}`}</span>
         <span>{detergentName(t.detergent)}</span>
+        {!weighed && t.comforters ? <span>{comforters(t.comforters)}</span> : null}
         {t.bags ? <span>{t.bags} bag{t.bags === 1 ? "" : "s"}</span> : null}
         {t.fee_waived ? <span>First fee waived</span> : null}
         {t.referral_cents ? <span>Referral</span> : null}
@@ -139,7 +140,7 @@ const Card = ({ t, drivers, site, cards }: { t: T; drivers: Driver[]; site: stri
 
       {b && (
         <p class={`card-total ${unpaid ? "owes" : ""}`}>
-          <span>{pounds(t.weight_lb!)}</span>
+          <span>{load(t.weight_lb!, t.comforters)}</span>
           <strong>{t.pay_method === "plan" ? (t.total_cents ? `${money(t.total_cents)} on next bill` : "In plan") : money(t.total_cents!)}</strong>
           <span>{unpaid ? (t.charging ? "Charging their card" : t.card_state === "failed" ? "Card declined" : "Not paid") : t.pay_method === "plan" ? "" : t.total_cents ? `Paid, ${t.pay_method}` : "Nothing due"}{t.refunded_cents ? `, ${money(t.refunded_cents)} refunded` : ""}</span>
         </p>
@@ -149,7 +150,8 @@ const Card = ({ t, drivers, site, cards }: { t: T; drivers: Driver[]; site: stri
         <details class="weigh-box" open={t.status === "picked_up" && !weighed}>
           <summary>{cardPaid ? "Correct the weight and refund" : weighed ? "Change the weight" : "Enter the weight"}</summary>
           <form method={check ? "get" : "post"} action={`/dispatch/orders/${t.id}/${check ? "check" : "weigh"}`} class="weigh-form">
-            <label>Pounds<input name="lb" inputmode="decimal" autocomplete="off" value={t.weight_lb === null ? "" : String(t.weight_lb)} required /></label>
+            <label>Pounds <small>Not comforters</small><input name="lb" inputmode="decimal" autocomplete="off" value={t.weight_lb === null ? "" : String(t.weight_lb)} required /></label>
+            <label>Comforters <small>{price(t.comforter_cents)} each</small><input name="comforters" inputmode="numeric" autocomplete="off" value={String(t.comforters)} required /></label>
             {!onStripePlan && (
               <>
                 <label>Add or take off $ <small>Optional, like -5</small><input name="adjust" inputmode="text" autocomplete="off" value={t.adjust_cents ? String(t.adjust_cents / 100) : ""} /></label>
@@ -395,7 +397,7 @@ export const History = (p: { staff: Staff; flash: Flash; list: T[]; q: string; m
                 <td><a class="serial" href={`/t/${t.token}`}>{ticketNo(t.id)}</a></td>
                 <td>{t.name}<br /><small>{showPhone(t.phone)}</small></td>
                 <td>{shortDate(t.pickup_date)}</td>
-                <td>{t.weight_lb === null ? "" : pounds(t.weight_lb)}</td>
+                <td>{t.weight_lb === null ? "" : load(t.weight_lb, t.comforters)}</td>
                 <td>{t.total_cents === null ? "" : t.pay_method === "plan" && !t.total_cents ? "In plan" : money(t.total_cents)}</td>
                 <td>{{ new: "New", confirmed: "Confirmed", picked_up: "Washing", ready: "Ready", delivered: "Delivered", cancelled: "Cancelled", skipped: "Skipped" }[t.status]}{t.total_cents && t.pay_status === "unpaid" && t.status !== "cancelled" ? <><br /><small class="owes-t">Not paid</small></> : null}</td>
               </tr>
@@ -442,6 +444,7 @@ export const SettingsPage = (p: { staff: Staff; flash: Flash; s: Settings; peopl
             <Money name="rate" label="One-off wash, per pound" cents={s.rate_cents} />
             <Money name="min" label="Minimum order" cents={s.min_cents} />
             <Money name="fee" label="Pickup and delivery fee" cents={s.fee_cents} />
+            <Money name="comforter" label="Comforters, each" cents={s.comforter_cents} />
             <Money name="referral" label="Referral credit, each side" cents={s.referral_cents} />
             <label class="field">New customers with first fee waived<input name="free_spots" inputmode="numeric" value={String(s.free_first_fee_spots)} required /></label>
           </div>
@@ -508,6 +511,8 @@ export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "del
                 {t.bags ? <p class="card-meta"><span>{t.bags} bag{t.bags === 1 ? "" : "s"}, weighed together</span></p> : null}
                 <form method="get" action={`/run/${p.driver.token}/${t.id}/check`} class="stop-done stop-weigh">
                   <label>Pounds<input name="lb" inputmode="decimal" autocomplete="off" required /></label>
+                  <label>Comforters<input name="comforters" inputmode="numeric" autocomplete="off" value={String(t.comforters)} required /></label>
+                  <p class="stop-tip">Count comforters, don't weigh them.</p>
                   <button class="btn btn-big">Check the total</button>
                 </form>
               </article>
@@ -522,6 +527,7 @@ export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "del
             <p class="stop-addr">{t.address}{t.unit && ` ${t.unit}`}<br />{cityName(t.city)} {t.zip}</p>
             <p class="card-meta">
               {t.leg === "pickup" && <span>{t.pickup_date < today() ? `Was due ${shortDate(t.pickup_date)}, ` : ""}{windowName(t.pickup_window)}</span>}
+              {t.comforters ? <span>{comforters(t.comforters)}</span> : null}
               {t.bags ? <span>{t.bags} bag{t.bags === 1 ? "" : "s"}</span> : null}
             </p>
             {t.notes && <p class="card-notes">{t.notes}</p>}
@@ -562,8 +568,8 @@ export const CheckWeight = ({ t, w, back, action }: { t: T; w: Priced; back: str
     <ToolPage title="Check the total | Laundry Dispatch" script="/js/board.js">
       <header class="bar bar-run"><span class="bar-logo"><img src="/logo-white.svg" width="150" height="40" alt="Laundry Dispatch" /></span></header>
       <main class="bench run">
-        <h1>{pounds(w.lb)} for {t.name}</h1>
-        {tooHeavy(t, w.lb) && <Notice kind="bad">That's more than double what they expected{expected ? ` (${pounds(expected)})` : ""}. Check the number before you go on.</Notice>}
+        <h1>{load(w.lb, w.comforters)} for {t.name}</h1>
+        {tooHeavy(t, w.lb, w.comforters) && <Notice kind="bad">That's far more than they expected{expected ? ` (${pounds(expected)})` : ""}. Check the number before you go on.</Notice>}
         <article class="ticket stop">
           <div class="ticket-head"><span class="ticket-title">{t.plan_name ? `${t.plan_name} plan` : "One-off wash"}</span><span class="serial">No. {ticketNo(t.id)}</span></div>
           <Lines lines={w.lines} total={w.total} />
@@ -571,6 +577,7 @@ export const CheckWeight = ({ t, w, back, action }: { t: T; w: Priced; back: str
           {charges && !w.refund && w.total > 0 && t.pay_status === "unpaid" && <p class="card-meta"><span>Goes on their {t.card_label}. They get the receipt by email.</span></p>}
           <form method="post" action={action} class="stop-done">
             <input type="hidden" name="lb" value={String(w.lb)} />
+            <input type="hidden" name="comforters" value={String(w.comforters)} />
             <input type="hidden" name="adjust" value={String(w.adjust / 100)} />
             <input type="hidden" name="note" value={w.note} />
             <input type="hidden" name="cents" value={String(w.total)} />

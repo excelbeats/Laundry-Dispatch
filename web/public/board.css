@@ -55,8 +55,8 @@
 .weigh-form { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; align-items: end; }
 .weigh-form label { font-weight: 600; font-size: 0.95rem; }
 .weigh-form label small { display: block; font-weight: 400; color: var(--ink-2); }
-.weigh-form label:first-child, .weigh-form .btn { grid-column: 1 / -1; }
-.weigh-form label:first-child input { font-size: 1.4rem; font-weight: 700; }
+.weigh-form .btn { grid-column: 1 / -1; }
+.weigh-form label:nth-child(-n+2) input { font-size: 1.4rem; font-weight: 700; }
 .card-next { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.85rem; }
 .card-next form { display: contents; }
 .card-next .btn { flex: 1 1 auto; }
@@ -136,6 +136,9 @@ th { font-size: 0.92rem; color: var(--ink-2); }
 .later li { padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
 .leg-weigh { color: var(--navy); }
 .to-weigh { margin: 1.25rem 0 2rem; }
-.stop-weigh label { width: 7rem; }
+.stop-weigh { flex-wrap: wrap; }
+.stop-weigh label { width: auto; flex: 1 1 8rem; }
+.stop-weigh .btn, .stop-tip { flex: 1 1 100%; }
+.stop-tip { margin: 0; font-size: 0.95rem; color: var(--ink-2); }
 .check-back { margin-top: 1rem; text-align: center; }
 .driver-edit { display: grid; gap: 0.75rem; margin: 0.75rem 0 1.25rem; }

@@ -13,7 +13,7 @@ import { alertOwner, sendMail } from "./lib/email.ts";
 import type { TicketNews } from "./lib/letters.ts";
 import { checkPassword, cleanPhone, hashPassword, sha256, showPhone, token } from "./lib/ids.ts";
 import { bookedCounts, getSettings, openDays, saveSettings, type Settings } from "./lib/settings.ts";
-import { money } from "../public/js/pricing.js";
+import { load, money } from "../public/js/pricing.js";
 import * as store from "./lib/store.ts";
 import { Problem, ticketNo, type Driver, type Order, type Subscription } from "./lib/store.ts";
 import { stripeOn } from "./lib/stripe.ts";
@@ -98,7 +98,7 @@ app.get("/book", (c) => {
 app.post("/book", async (c) => {
   const f = await form(c);
   if (text(f, "company")) return c.redirect("/"); // only bots fill the hidden field
-  const keys = ["plan", "est_lb", "address", "unit", "zip", "date", "window", "detergent", "notes", "name", "phone", "email", "referral", "agree", "card"];
+  const keys = ["plan", "est_lb", "comforters", "address", "unit", "zip", "date", "window", "detergent", "notes", "name", "phone", "email", "referral", "agree", "card"];
   const v = Object.fromEntries(keys.map((k) => [k, text(f, k, k === "notes" ? 500 : 120)])) as FormValues;
   if (!(await c.env.LIMIT_BOOK.limit({ key: ip(c) })).success) return bookPage(c, v, { form: "That's a lot of bookings in a minute. Wait a moment and try again." }, 429);
 
@@ -114,6 +114,8 @@ app.post("/book", async (c) => {
   if (v.email && !EMAIL.test(v.email)) errors.email = "Check your email address.";
   if (!v.email && stripeOn(c.env)) errors.email = plan ? "Enter your email, so we can send your weekly receipts." : "Enter your email, so we can send your receipt.";
   if (!plan && stripeOn(c.env) && v.agree !== "yes") errors.agree = "Tick this box so we can charge your card after we weigh your laundry.";
+  const bulky = plan ? 0 : Number(v.comforters || 0);
+  if (!Number.isInteger(bulky) || bulky < 0 || bulky > 10) errors.comforters = "Enter a number from 0 to 10. For more than 10, get in touch.";
   if (city) {
     const open = openDays(s, city, await bookedCounts(c.env.DB)).filter((d) => !plan || d <= addDays(today(), 6));
     if (!v.date) errors.date = "Pick a day.";
@@ -125,7 +127,7 @@ app.post("/book", async (c) => {
   const booking: store.Booking = {
     name: v.name!, phone: phone!, email: v.email!.toLowerCase(), address: v.address!, unit: v.unit!, city: city!, zip: v.zip!, date: v.date!,
     window: v.window! in WINDOWS ? v.window! : "any", detergent: v.detergent! in DETERGENTS ? v.detergent! : "scented", notes: v.notes!,
-    est_lb: lb > 0 && lb <= 500 ? lb : null, referral: v.referral!,
+    est_lb: (lb > 0 || (bulky && v.est_lb === "0")) && lb <= 500 ? lb : null, comforters: bulky, referral: v.referral!,
   };
   try {
     if (plan) {
@@ -393,13 +395,15 @@ desk.post("/send", (c) => act(c, "/dispatch", async () => {
   return `${driver.name} has ${open.length} more stop${open.length === 1 ? "" : "s"}. ${told.length ? "We emailed them the route." : "Text them the route when you're ready."}`;
 }));
 
-/** Reads a weigh-in form: pounds, dollars to add or take off, and why. */
-function typedWeight(get: (k: string) => string): [number, number, string] {
+/** Reads a weigh-in form: pounds, comforters, dollars to add or take off, and why. */
+function typedWeight(t: store.Ticket, get: (k: string) => string): [number, number, number, string] {
   const lb = Number(get("lb"));
   if (!get("lb") || !Number.isFinite(lb)) throw new Problem("Enter the weight as a number, like 28.5.");
+  const n = get("comforters") || String(t.comforters);
+  if (!/^\d{1,2}$/.test(n)) throw new Problem("Enter how many comforters there are, or 0.");
   const adjust = get("adjust").replace(/[$\s]/g, "") || "0";
   if (!/^[+-]?\d+(\.\d{1,2})?$/.test(adjust)) throw new Problem("Write the adjustment as a dollar amount, like 5 or -5.");
-  return [Math.round(lb * 10) / 10, Math.round(Number(adjust) * 100), get("note")];
+  return [Math.round(lb * 10) / 10, Number(n), Math.round(Number(adjust) * 100), get("note")];
 }
 /** A card is only charged the exact amount that was on the button. */
 function sameTotal(t: store.Ticket, w: store.Priced, shown: string) {
@@ -410,7 +414,7 @@ desk.get("/orders/:id{[0-9]+}/check", async (c) => {
   try {
     const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
     if (!t) throw new Problem("That ticket doesn't exist.");
-    const w = await store.priceWeight(c.env, t, ...typedWeight((k) => (c.req.query(k) ?? "").trim().slice(0, 60)));
+    const w = await store.priceWeight(c.env, t, ...typedWeight(t, (k) => (c.req.query(k) ?? "").trim().slice(0, 60)));
     return c.html(doc(<ui.CheckWeight t={t} w={w} back="/dispatch" action={`/dispatch/orders/${t.id}/weigh`} />));
   } catch (e) {
     return c.redirect(`/dispatch?bad=${encodeURIComponent(friendly(e))}`, 303);
@@ -438,7 +442,7 @@ async function orderAction(c: C, t: store.Ticket): Promise<string | void> {
     case "back": await store.stepBack(c.env, t, who); return `${name} moved back a step.`;
     case "skip": await store.skipPickup(c.env, t, who); return `${name} is skipped this week.${await told("skipped", " Let them know.")}`;
     case "weigh": {
-      const w = await store.priceWeight(c.env, t, ...typedWeight((k) => text(f, k, 60)));
+      const w = await store.priceWeight(c.env, t, ...typedWeight(t, (k) => text(f, k, 60)));
       sameTotal(t, w, text(f, "cents"));
       return `${name}: ${await store.weighAndCharge(c.env, t, w, who)}`;
     }
@@ -589,6 +593,7 @@ desk.post("/settings", (c) => act(c, "/dispatch/settings", async () => {
     rate_cents: rate,
     min_cents: cents("min", "the minimum order"),
     fee_cents: cents("fee", "the pickup and delivery fee"),
+    comforter_cents: cents("comforter", "comforters"),
     referral_cents: cents("referral", "the referral credit"),
     free_first_fee_spots: whole("free_spots", "New customers with first fee waived", 1000),
     plans: old.plans.map((p) => ({
@@ -651,14 +656,14 @@ async function driverWeight(c: C, driver: Driver, get: (k: string) => string) {
   const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
   if (!t || t.pickup_driver_id !== driver.id || t.status !== "picked_up") throw new Problem("That bag isn't yours to weigh. Check with dispatch.");
   if (t.weight_lb !== null) throw new Problem(`Ticket ${ticketNo(t.id)} is already weighed. Dispatch can correct it.`);
-  const [lb] = typedWeight((k) => (k === "lb" ? get(k) : ""));
-  const w = await store.priceWeight(c.env, t, lb, 0, "");
-  if (store.tooHeavy(t, lb)) {
+  const [lb, n] = typedWeight(t, (k) => (k === "lb" || k === "comforters" ? get(k) : ""));
+  const w = await store.priceWeight(c.env, t, lb, n, 0, "");
+  if (store.tooHeavy(t, lb, n)) {
     c.executionCtx.waitUntil(alertOwner(c.env, `Check a weight: ticket ${ticketNo(t.id)}`, [
-      `${driver.name} entered ${lb} lb for ${t.name}, more than double what was expected. Nothing was saved or charged.`,
+      `${driver.name} entered ${load(lb, n)} for ${t.name}, far more than expected. Nothing was saved or charged.`,
       "If it's right, enter it on the board yourself.",
     ]));
-    throw new Problem(`${lb} lb is more than double what ${t.name} expected, so nothing was charged. Check the scale. If it's right, dispatch has to enter it. We've let them know.`);
+    throw new Problem(`${load(lb, n)} is far more than ${t.name} expected, so nothing was charged. Check the scale and the count. If it's right, dispatch has to enter it. We've let them know.`);
   }
   return { t, w };
 }

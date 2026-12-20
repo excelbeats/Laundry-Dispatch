@@ -1,4 +1,4 @@
-import { money, pounds, price } from "../../public/js/pricing.js";
+import { load, money, pounds, price } from "../../public/js/pricing.js";
 import { detergentName, windowName } from "../lib/area.ts";
 import { dayName, longDate, shortDate, today } from "../lib/dates.ts";
 import { bill, fullAddress, ticketNo, type Customer, type Order, type Subscription, type Ticket as T } from "../lib/store.ts";
@@ -65,7 +65,7 @@ export const TicketPage = (p: { site: SiteInfo; t: T; customer: Customer; cards:
             <div><dt>Pickup</dt><dd>{longDate(t.pickup_date)}{t.pickup_window !== "any" && `, ${windowName(t.pickup_window).toLowerCase()}`}</dd></div>
             <div><dt>Address</dt><dd>{fullAddress(t)}</dd></div>
             <div><dt>Detergent</dt><dd>{detergentName(t.detergent)}</dd></div>
-            {t.weight_lb !== null && <div><dt>Weight</dt><dd>{pounds(t.weight_lb)}</dd></div>}
+            {t.weight_lb !== null && <div><dt>Weight</dt><dd>{load(t.weight_lb, t.comforters)}</dd></div>}
             {t.card_label && <div><dt>Card</dt><dd>{t.card_label}</dd></div>}
             {t.notes && <div><dt>Notes</dt><dd>{t.notes}</dd></div>}
           </dl>

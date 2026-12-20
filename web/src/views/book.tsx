@@ -49,6 +49,16 @@ export const Book = (p: {
                 <button type="button" data-step="5" aria-label="5 pounds more">+</button>
               </div>
             </div>
+            <div class="field" id="comforter-field">
+              <label for="comforters">Any comforters? <small>{price(s.comforter_cents)} each instead of by the pound. Sheets and blankets go by the pound.</small></label>
+              <div class="stepper">
+                <button type="button" data-step="-1" aria-label="One comforter less">&minus;</button>
+                <input id="comforters" name="comforters" inputmode="numeric" value={v("comforters") || "0"} {...bad("comforters")} />
+                <button type="button" data-step="1" aria-label="One comforter more">+</button>
+              </div>
+              {err("comforters")}
+            </div>
+            <p class="field-hint" id="comforter-plan" hidden>Sending a comforter? They're {price(s.comforter_cents)} each, added to that week's bill.</p>
           </fieldset>
 
           <fieldset>
@@ -174,7 +184,7 @@ export const Book = (p: {
       <JsonData
         id="data"
         data={{
-          rates: { rate_cents: s.rate_cents, min_cents: s.min_cents, fee_cents: s.fee_cents }, plans: s.plans, cards: p.cards,
+          rates: { rate_cents: s.rate_cents, min_cents: s.min_cents, fee_cents: s.fee_cents, comforter_cents: s.comforter_cents }, plans: s.plans, cards: p.cards,
           waive: p.freeSpots > 0, planDays: 6,
           cities: Object.fromEntries(Object.entries(CITIES).map(([id, c]) => [id, { ...c, days: (p.days[id] ?? []).map((d) => ({ d, label: shortDate(d), long: longDate(d) })) }])),
         }}

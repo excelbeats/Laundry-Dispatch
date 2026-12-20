@@ -7,6 +7,7 @@ export interface Settings {
   rate_cents: number;
   min_cents: number;
   fee_cents: number;
+  comforter_cents: number;
   plans: Plan[];
   route_days: Record<CityId, number[]>;
   pickups_per_day: number;
@@ -23,6 +24,7 @@ export const DEFAULTS: Settings = {
   rate_cents: 225,
   min_cents: 4000,
   fee_cents: 700,
+  comforter_cents: 1500,
   plans: [
     { id: "basic", name: "Basic", price_cents: 4900, included_lb: 20 },
     { id: "plus", name: "Plus", price_cents: 6900, included_lb: 30 },

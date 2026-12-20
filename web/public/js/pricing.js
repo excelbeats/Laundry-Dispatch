@@ -2,7 +2,7 @@
 // this file, so the estimate a customer sees is the total they get billed.
 
 /**
- * @typedef {{ rate_cents: number, min_cents: number, fee_cents: number }} Rates
+ * @typedef {{ rate_cents: number, min_cents: number, fee_cents: number, comforter_cents?: number }} Rates
  * @typedef {{ id: string, name: string, price_cents: number, included_lb: number }} Plan
  * @typedef {{ label: string, cents: number }} Line
  */
@@ -23,18 +23,46 @@ export function pounds(lb) {
   return `${Number(lb.toFixed(1))} lb`;
 }
 
+/** @param {number} n */
+export function comforters(n) {
+  return `${n} comforter${n === 1 ? "" : "s"}`;
+}
+
+/** Everything in the bag: "30 lb", "30 lb and 1 comforter", or just "2 comforters". @param {number} lb @param {number} [n] */
+export function load(lb, n = 0) {
+  return !n ? pounds(lb) : lb ? `${pounds(lb)} and ${comforters(n)}` : comforters(n);
+}
+
 /**
- * Wash and fold by the pound, never less than the minimum, plus the trip fee.
+ * Wash and fold by the pound plus comforters at a price each, never less than
+ * the minimum, plus the trip fee.
  * @param {number} lb
  * @param {Rates} rates
- * @param {{ feeWaived?: boolean }} [opts]
+ * @param {{ feeWaived?: boolean, comforters?: number }} [opts]
  */
 export function oneOff(lb, rates, opts = {}) {
   const byWeight = Math.round(lb * rates.rate_cents);
-  const atMinimum = byWeight < rates.min_cents;
-  const wash = atMinimum ? rates.min_cents : byWeight;
+  const extras = (opts.comforters ?? 0) * (rates.comforter_cents ?? 0);
+  const atMinimum = byWeight + extras < rates.min_cents;
+  const wash = atMinimum ? rates.min_cents : byWeight + extras;
   const fee = opts.feeWaived ? 0 : rates.fee_cents;
-  return { wash, fee, atMinimum, total: wash + fee };
+  return { byWeight, extras, wash, fee, atMinimum, total: wash + fee };
+}
+
+/**
+ * The washing part of a one-off ticket, line by line.
+ * @param {number} lb
+ * @param {Rates} rates
+ * @param {number} [n] how many comforters
+ * @returns {Line[]}
+ */
+export function washLines(lb, rates, n = 0) {
+  const q = oneOff(lb, rates, { comforters: n });
+  if (q.atMinimum) return [{ label: n ? `Minimum order, with ${comforters(n)}` : "Wash and fold, minimum order", cents: q.wash }];
+  return [
+    ...(q.byWeight ? [{ label: `Wash and fold, ${pounds(lb)}`, cents: q.byWeight }] : []),
+    ...(n ? [{ label: comforters(n), cents: q.extras }] : []),
+  ];
 }
 
 /**

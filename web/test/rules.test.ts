@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bestPlan, oneOff, planWeek } from "../public/js/pricing.js";
+import { bestPlan, load, oneOff, planWeek, washLines } from "../public/js/pricing.js";
 import { rightAddress } from "../src/lib/address.ts";
 import { cityForZip } from "../src/lib/area.ts";
 import { addDays, isDate, today, weekday } from "../src/lib/dates.ts";
@@ -10,7 +10,7 @@ import { bill } from "../src/lib/store.ts";
 
 const base = {
   subscription_id: null, rate_cents: 225, min_cents: 4000, fee_cents: 700, fee_waived: 0, included_lb: 0,
-  plan_cents: 0, referral_cents: 0, credit_cents: 0, adjust_cents: 0, adjust_note: "",
+  plan_cents: 0, comforters: 0, comforter_cents: 1500, referral_cents: 0, credit_cents: 0, adjust_cents: 0, adjust_note: "",
 };
 const sum = (l: { cents: number }[]) => l.reduce((n, x) => n + x.cents, 0);
 
@@ -39,12 +39,29 @@ test("each plan beats a one-off at its own weight, and is the one we suggest the
 });
 
 test("ticket lines always add up to the total", () => {
-  for (const extra of [{}, { fee_waived: 1 }, { referral_cents: 1000 }, { adjust_cents: -500 }, { adjust_cents: 1250 }, { credit_cents: 2000, fee_waived: 1 }]) {
+  for (const extra of [{}, { comforters: 2 }, { comforters: 1, referral_cents: 1000, fee_waived: 1 }, { fee_waived: 1 }, { referral_cents: 1000 }, { adjust_cents: -500 }, { adjust_cents: 1250 }, { credit_cents: 2000, fee_waived: 1 }]) {
     for (const lb of [5, 17.8, 30, 62.3]) {
       const b = bill({ ...base, ...extra }, lb);
       assert.equal(sum(b.lines), b.total);
     }
   }
+});
+
+test("comforters are $15 each on top of the pounds, and count toward the minimum", () => {
+  assert.equal(oneOff(30, DEFAULTS, { comforters: 2 }).total, 6750 + 3000 + 700);
+  assert.equal(oneOff(10, DEFAULTS, { comforters: 1 }).total, 4700); // $22.50 + $15 is still under $40
+  assert.equal(oneOff(0, DEFAULTS, { comforters: 3 }).wash, 4500);
+  assert.deepEqual(washLines(30, DEFAULTS, 1).map((l) => l.label), ["Wash and fold, 30 lb", "1 comforter"]);
+  assert.deepEqual(washLines(0, DEFAULTS, 1), [{ label: "Minimum order, with 1 comforter", cents: 4000 }]);
+  assert.deepEqual(washLines(0, DEFAULTS, 3), [{ label: "3 comforters", cents: 4500 }]);
+  assert.deepEqual([load(30, 0), load(30, 1), load(0, 2)], ["30 lb", "30 lb and 1 comforter", "2 comforters"]);
+});
+
+test("on a plan, comforters are extra even inside the pounds", () => {
+  const plan = { ...base, subscription_id: 1, min_cents: 0, fee_cents: 0, included_lb: 30, comforters: 1 };
+  assert.equal(bill(plan, 28).total, 1500);
+  assert.equal(bill(plan, 32).total, 450 + 1500);
+  assert.equal(bill({ ...plan, plan_cents: 6900 }, 28).total, 8400);
 });
 
 test("discounts never take a ticket below zero", () => {

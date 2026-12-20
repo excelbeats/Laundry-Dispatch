@@ -1,4 +1,4 @@
-import { money, oneOff, planWeek, price } from "./pricing.js";
+import { money, oneOff, planWeek, price, washLines } from "./pricing.js";
 
 const $ = (id) => document.getElementById(id);
 const { rates, plans, cards, waive, cities } = JSON.parse($("data").textContent);
@@ -6,7 +6,9 @@ const form = $("book");
 const daysBox = $("days");
 const picked = (name) => form.elements[name]?.value ?? "";
 const plan = () => plans.find((p) => p.id === picked("plan"));
-const lbs = () => Math.min(500, Math.max(1, Number(form.est_lb.value) || 1));
+const bulky = () => Math.min(10, Math.max(0, Math.round(Number(form.comforters.value) || 0)));
+const least = () => (!plan() && bulky() ? 0 : 1); // comforters can come on their own
+const lbs = () => Math.min(500, Math.max(least(), Number(form.est_lb.value) || 0));
 
 const city = () => Object.values(cities).find((c) => c.zips.includes(form.zip.value.trim()));
 
@@ -71,9 +73,9 @@ function showTicket() {
       ? "You only pay for extra pounds in weeks you go over."
       : "Same price every week, as long as you stay within your pounds.";
   } else {
-    const q = oneOff(lb, rates, { feeWaived: waive });
+    const q = oneOff(lb, rates, { feeWaived: waive, comforters: bulky() });
     $("s-lines").replaceChildren(
-      row(q.atMinimum ? "Wash and fold, minimum" : `Wash and fold, ${lb} lb`, q.wash),
+      ...washLines(lb, rates, bulky()).map((l) => row(l.label, l.cents)),
       row("Pickup and delivery", rates.fee_cents),
       ...(waive ? [row("First pickup fee waived", -rates.fee_cents)] : []),
       row("Estimated total", q.total, "lines-total"),
@@ -81,6 +83,8 @@ function showTicket() {
     $("s-note").textContent = `The final total uses the real weight at ${price(rates.rate_cents)} a pound.${waive ? " The waived fee is for new customers." : ""}`;
   }
   $("lb-field").hidden = false;
+  $("comforter-field").hidden = Boolean(p);
+  $("comforter-plan").hidden = !p;
   const addsCard = cards && !p && picked("card") !== "saved";
   if (cards) $("card-box").hidden = Boolean(p);
   $("submit").textContent = p ? `Request the ${p.name} plan` : addsCard ? "Continue to add your card" : "Request pickup";
@@ -99,7 +103,9 @@ form.addEventListener("input", (e) => {
 });
 form.querySelectorAll("[data-step]").forEach((b) =>
   b.addEventListener("click", () => {
-    form.est_lb.value = Math.min(200, Math.max(5, Math.round(lbs()) + Number(b.dataset.step)));
+    const step = Number(b.dataset.step);
+    if (b.parentElement.contains(form.comforters)) form.comforters.value = Math.min(10, Math.max(0, bulky() + step));
+    else form.est_lb.value = Math.min(200, Math.max(least() ? 5 : 0, Math.round(Number(form.est_lb.value) || 0) + step));
     showTicket();
   }),
 );
