@@ -1,7 +1,7 @@
 import { money, oneOff, planWeek, price, washLines } from "./pricing.js";
 
 const $ = (id) => document.getElementById(id);
-const { rates, plans, cards, waive, cities } = JSON.parse($("data").textContent);
+const { rates, plans, cards, waive, windows, cities } = JSON.parse($("data").textContent);
 const form = $("book");
 const daysBox = $("days");
 const picked = (name) => form.elements[name]?.value ?? "";
@@ -42,7 +42,7 @@ function showDays() {
         : "";
 }
 
-// On some days we only come after 5pm, so that is the only time offered.
+// Each day has its own times. The last one is the most flexible, so it's where we start.
 const pickedDay = () => Object.values(cities).flatMap((c) => c.days).find((x) => x.d === picked("date"));
 let wanted = picked("window") || "any"; // their own choice, kept while they look at other days
 function showTimes() {
@@ -50,8 +50,8 @@ function showTimes() {
   $("window-field").hidden = !day;
   if (!day) return;
   for (const input of form.querySelectorAll('input[name="window"]')) {
-    input.closest("label").hidden = day.late && input.value !== "evening";
-    input.checked = input.value === (day.late ? "evening" : wanted);
+    input.closest("label").hidden = !day.times.includes(input.value);
+    input.checked = input.value === (day.times.includes(wanted) ? wanted : day.times.at(-1));
   }
 }
 
@@ -73,7 +73,7 @@ function showTicket() {
   $("s-city").textContent = city()?.name ?? "Enter your ZIP";
   $("s-det").textContent = picked("detergent") === "fragrance-free" ? "Fragrance-free" : "Scented";
   const day = pickedDay();
-  const time = picked("window") === "any" ? "" : `, ${form.querySelector('input[name="window"]:checked').nextElementSibling.textContent.toLowerCase()}`;
+  const time = picked("window") === "any" ? "" : `, ${windows[picked("window")].toLowerCase()}`;
   $("s-day").textContent = day ? day.long + time : "Pick a day";
 
   if (p) {
@@ -111,7 +111,7 @@ function showTicket() {
 }
 
 form.addEventListener("input", (e) => {
-  if (e.target.name === "window" && !pickedDay()?.late) wanted = e.target.value;
+  if (e.target.name === "window") wanted = e.target.value;
   if (e.target.name === "zip" || e.target.name === "plan") showDays();
   showTimes();
   e.target.removeAttribute?.("aria-invalid");

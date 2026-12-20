@@ -94,7 +94,7 @@ export const Book = (p: {
               <span class="label" id="win">Best time for you</span>
               <div class="pills" role="radiogroup" aria-labelledby="win">
                 {Object.entries(WINDOWS).map(([id, name]) => (
-                  <label class="pill"><input type="radio" name="window" value={id} checked={(v("window") || "any") === id} /><span>{name}</span></label>
+                  <label class="pill"><input type="radio" name="window" value={id} checked={(v("window") || "any") === id} /><span>{id === "either" ? "Either one" : name}</span></label>
                 ))}
               </div>
               {err("window")}
@@ -189,8 +189,8 @@ export const Book = (p: {
         id="data"
         data={{
           rates: { rate_cents: s.rate_cents, min_cents: s.min_cents, fee_cents: s.fee_cents, comforter_cents: s.comforter_cents }, plans: s.plans, cards: p.cards,
-          waive: p.freeSpots > 0, planDays: 6,
-          cities: Object.fromEntries(Object.entries(CITIES).map(([id, c]) => [id, { ...c, days: (p.days[id] ?? []).map((d) => ({ d, label: shortDate(d), long: longDate(d), late: !timesOn(s, d).includes("any") })) }])),
+          waive: p.freeSpots > 0, planDays: 6, windows: WINDOWS,
+          cities: Object.fromEntries(Object.entries(CITIES).map(([id, c]) => [id, { ...c, days: (p.days[id] ?? []).map((d) => ({ d, label: shortDate(d), long: longDate(d), times: timesOn(s, d) })) }])),
         }}
       />
     </Page>

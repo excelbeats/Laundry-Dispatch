@@ -1,5 +1,5 @@
 import type { Plan } from "../../public/js/pricing.js";
-import { CITY_IDS, WINDOWS, type CityId, type WindowId } from "./area.ts";
+import { CITY_IDS, type CityId, type WindowId } from "./area.ts";
 import { addDays, daySpan, today, weekday } from "./dates.ts";
 
 /** Everything the owner can change from the dispatch board. */
@@ -10,8 +10,8 @@ export interface Settings {
   comforter_cents: number;
   plans: Plan[];
   route_days: Record<CityId, number[]>;
-  /** Days we only pick up after 5pm. 0 is Sunday. */
-  late_days: number[];
+  /** Days we have other work, so we only pick up 6am to 8am or after 5pm. 0 is Sunday. */
+  work_days: number[];
   pickups_per_day: number;
   closed_dates: string[];
   taking_bookings: boolean;
@@ -33,7 +33,7 @@ export const DEFAULTS: Settings = {
     { id: "family", name: "Family", price_cents: 10900, included_lb: 50 },
   ],
   route_days: { whittier: [0, 1, 2, 3, 4, 5, 6], "la-habra": [0, 1, 2, 3, 4, 5, 6] },
-  late_days: [1, 2, 3, 4, 5],
+  work_days: [1, 2, 3, 4, 5],
   pickups_per_day: 5,
   closed_dates: ["2026-12-25", "2027-01-01"],
   taking_bookings: true,
@@ -55,16 +55,16 @@ export async function saveSettings(db: D1Database, s: Settings) {
     .run();
 }
 
-/** The pickup times a customer can choose on a day. */
+/** The pickup times a customer can choose on a day. The last one is the most flexible. */
 export const timesOn = (s: Settings, date: string): WindowId[] =>
-  s.late_days.includes(weekday(date)) ? ["evening"] : (Object.keys(WINDOWS) as WindowId[]);
+  s.work_days.includes(weekday(date)) ? ["early", "evening", "either"] : ["morning", "afternoon", "evening", "any"];
 
-/** "after 5pm Monday to Friday, and any time Saturday and Sunday" */
+/** "between 6am and 8am or after 5pm Monday to Friday, and any time Saturday and Sunday" */
 export function pickupHours(s: Settings): string {
   const days = [...new Set(CITY_IDS.flatMap((c) => s.route_days[c]))];
-  const late = days.filter((d) => s.late_days.includes(d));
-  const free = days.filter((d) => !s.late_days.includes(d));
-  return [late.length ? `after 5pm ${daySpan(late)}` : "", free.length ? `any time ${daySpan(free)}` : ""].filter(Boolean).join(", and ");
+  const work = days.filter((d) => s.work_days.includes(d));
+  const free = days.filter((d) => !s.work_days.includes(d));
+  return [work.length ? `between 6am and 8am or after 5pm ${daySpan(work)}` : "", free.length ? `any time ${daySpan(free)}` : ""].filter(Boolean).join(", and ");
 }
 
 export const BOOKING_DAYS = 14;

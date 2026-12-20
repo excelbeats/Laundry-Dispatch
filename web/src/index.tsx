@@ -56,9 +56,9 @@ const form = (c: C) => c.req.formData();
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ip = (c: C) => c.req.header("cf-connecting-ip") ?? "local";
 
-/** What they picked, or "any time" narrowed to after 5pm on the days that is all we offer. */
+/** What they picked. "Any time" is narrowed to the times we have on our work days. */
 const bestTime = (s: Settings, date: string, win: string) =>
-  win in WINDOWS && win !== "any" ? win : timesOn(s, date).includes("any") ? "any" : "evening";
+  win in WINDOWS && win !== "any" ? win : timesOn(s, date).at(-1)!;
 
 async function allDays(c: C, s: Settings): Promise<Record<CityId, string[]>> {
   const booked = await bookedCounts(c.env.DB);
@@ -124,7 +124,7 @@ app.post("/book", async (c) => {
     const open = openDays(s, city, await bookedCounts(c.env.DB)).filter((d) => !plan || d <= addDays(today(), 6));
     if (!v.date) errors.date = "Pick a day.";
     else if (!open.includes(v.date)) errors.date = "That day just filled up. Pick another one.";
-    else if (["morning", "afternoon"].includes(v.window!) && !timesOn(s, v.date).includes(v.window as WindowId)) errors.window = `On ${dayName(v.date)}s we pick up after 5pm.`;
+    else if (v.window! in WINDOWS && v.window !== "any" && !timesOn(s, v.date).includes(v.window as WindowId)) errors.window = `Pick one of the times we have on ${dayName(v.date)}s.`;
   }
   if (Object.keys(errors).length) return bookPage(c, v, errors, 400);
 
@@ -372,7 +372,7 @@ desk.get("/", async (c) => {
   await store.fillPlans(c.env);
   const [list, drivers, stops, p, req] = await Promise.all([
     store.tickets(db, `WHERE o.status IN ('new','confirmed','picked_up','ready') OR (o.status = 'delivered' AND o.pay_status = 'unpaid' AND o.total_cents > 0)
-      ORDER BY o.pickup_date, CASE o.pickup_window WHEN 'morning' THEN 1 WHEN 'afternoon' THEN 2 WHEN 'any' THEN 3 ELSE 4 END, o.zip, o.id`),
+      ORDER BY o.pickup_date, CASE o.pickup_window WHEN 'early' THEN 0 WHEN 'morning' THEN 1 WHEN 'either' THEN 1 WHEN 'afternoon' THEN 2 WHEN 'any' THEN 3 ELSE 4 END, o.zip, o.id`),
     activeDrivers(db), stopCounts(db), pulse(db),
     db.prepare("SELECT COUNT(*) n FROM subscriptions WHERE status = 'requested'").first<{ n: number }>(),
   ]);
@@ -609,7 +609,7 @@ desk.post("/settings", (c) => act(c, "/dispatch/settings", async () => {
       included_lb: whole(`plan_lb_${p.id}`, `Pounds in the ${p.name} plan`, 300, 1),
     })),
     route_days: Object.fromEntries(CITY_IDS.map((id) => [id, f.getAll(`days_${id}`).map(Number).filter((d) => d >= 0 && d <= 6)])) as Settings["route_days"],
-    late_days: f.getAll("late_days").map(Number).filter((d) => d >= 0 && d <= 6),
+    work_days: f.getAll("work_days").map(Number).filter((d) => d >= 0 && d <= 6),
     pickups_per_day: whole("pickups_per_day", "Most pickups in one day", 100, 1),
     closed_dates: [...new Set(closed)].sort(),
     taking_bookings: text(f, "taking_bookings") === "yes",

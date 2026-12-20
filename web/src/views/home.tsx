@@ -1,7 +1,7 @@
 import { bestPlan, money, oneOff, planWeek, price } from "../../public/js/pricing.js";
 import { CITIES, cityForZip } from "../lib/area.ts";
 import { longDate } from "../lib/dates.ts";
-import { pickupHours, timesOn } from "../lib/settings.ts";
+import { pickupHours } from "../lib/settings.ts";
 import { AREA_MAP } from "./area-map.ts";
 import { Contact, JsonData, Page, type SiteInfo } from "./layout.tsx";
 import { Ticket } from "./ticket-parts.tsx";
@@ -103,7 +103,7 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
               <input type="range" id="lb" min="10" max="60" step="1" value={String(START_LB)} />
             </div>
             <p class="next-day">
-              {p.nextDay ? <>Next open pickup: <strong>{longDate(p.nextDay)}{timesOn(s, p.nextDay).includes("any") ? "" : ", after 5pm"}</strong></> : <>We're fully booked for the next two weeks. <Contact site={p.site} /> to get on the list.</>}
+              {p.nextDay ? <>Next open pickup: <strong>{longDate(p.nextDay)}</strong></> : <>We're fully booked for the next two weeks. <Contact site={p.site} /> to get on the list.</>}
             </p>
           </div>
           <div class="hero-scale" style={`--lb:${START_LB}`} id="scale">
