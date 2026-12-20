@@ -10,7 +10,7 @@ export function cityForZip(zip: string): CityId | null {
   return CITY_IDS.find((id) => CITIES[id].zips.includes(zip)) ?? null;
 }
 
-export const WINDOWS = { morning: "Morning", afternoon: "Afternoon", evening: "Evening", any: "Any time" } as const;
+export const WINDOWS = { morning: "Morning", afternoon: "Afternoon", evening: "After 5pm", any: "Any time" } as const;
 export type WindowId = keyof typeof WINDOWS;
 export const windowName = (id: string) => WINDOWS[id as WindowId] ?? WINDOWS.any;
 

@@ -1,6 +1,7 @@
 import { price } from "../../public/js/pricing.js";
 import { CITIES, DETERGENTS, WINDOWS } from "../lib/area.ts";
 import { longDate, shortDate } from "../lib/dates.ts";
+import { pickupHours, timesOn } from "../lib/settings.ts";
 import { Contact, JsonData, Page, type SiteInfo } from "./layout.tsx";
 import { Notice, Ticket } from "./ticket-parts.tsx";
 
@@ -14,6 +15,7 @@ export const Book = (p: {
   const err = (k: string) => (p.errors[k] ? <span class="field-err" id={`${k}-err`}>{p.errors[k]}</span> : null);
   const bad = (k: string) => (p.errors[k] ? { "aria-invalid": "true" as const, "aria-describedby": `${k}-err` } : {});
   const plan = v("plan") || "one-off";
+  const hours = pickupHours(s);
   const anyDays = Object.values(p.days).some((d) => d.length);
   return (
     <Page site={p.site} path="/book" bare title="Book a laundry pickup | Laundry Dispatch" description="Book a one-off wash or start a weekly laundry plan in Whittier or La Habra." script="/js/book.js">
@@ -84,16 +86,18 @@ export const Book = (p: {
 
           <fieldset id="when">
             <legend>Which day works?</legend>
+            {hours && <p class="hours">We pick up {hours}.</p>}
             <p class="field-hint" id="day-hint">Enter your ZIP code to see open days.</p>
             <div class="days" id="days" data-picked={v("date")}></div>
             {err("date")}
-            <div class="field">
+            <div class="field" id="window-field" hidden>
               <span class="label" id="win">Best time for you</span>
               <div class="pills" role="radiogroup" aria-labelledby="win">
                 {Object.entries(WINDOWS).map(([id, name]) => (
                   <label class="pill"><input type="radio" name="window" value={id} checked={(v("window") || "any") === id} /><span>{name}</span></label>
                 ))}
               </div>
+              {err("window")}
               <span class="field-hint">We'll text you to agree on an exact time.</span>
             </div>
           </fieldset>
@@ -186,7 +190,7 @@ export const Book = (p: {
         data={{
           rates: { rate_cents: s.rate_cents, min_cents: s.min_cents, fee_cents: s.fee_cents, comforter_cents: s.comforter_cents }, plans: s.plans, cards: p.cards,
           waive: p.freeSpots > 0, planDays: 6,
-          cities: Object.fromEntries(Object.entries(CITIES).map(([id, c]) => [id, { ...c, days: (p.days[id] ?? []).map((d) => ({ d, label: shortDate(d), long: longDate(d) })) }])),
+          cities: Object.fromEntries(Object.entries(CITIES).map(([id, c]) => [id, { ...c, days: (p.days[id] ?? []).map((d) => ({ d, label: shortDate(d), long: longDate(d), late: !timesOn(s, d).includes("any") })) }])),
         }}
       />
     </Page>

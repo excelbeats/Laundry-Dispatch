@@ -1,6 +1,7 @@
 import { bestPlan, money, oneOff, planWeek, price } from "../../public/js/pricing.js";
 import { CITIES, cityForZip } from "../lib/area.ts";
 import { longDate } from "../lib/dates.ts";
+import { pickupHours, timesOn } from "../lib/settings.ts";
 import { AREA_MAP } from "./area-map.ts";
 import { Contact, JsonData, Page, type SiteInfo } from "./layout.tsx";
 import { Ticket } from "./ticket-parts.tsx";
@@ -68,6 +69,7 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
   const q = oneOff(START_LB, s);
   const plan = bestPlan(START_LB, s.plans, s.rate_cents);
   const week = planWeek(START_LB, plan, s.rate_cents);
+  const hours = pickupHours(s);
   const cheapest = Math.min(...s.plans.map((x) => x.price_cents));
   return (
     <Page
@@ -101,7 +103,7 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
               <input type="range" id="lb" min="10" max="60" step="1" value={String(START_LB)} />
             </div>
             <p class="next-day">
-              {p.nextDay ? <>Next open pickup: <strong>{longDate(p.nextDay)}</strong></> : <>We're fully booked for the next two weeks. <Contact site={p.site} /> to get on the list.</>}
+              {p.nextDay ? <>Next open pickup: <strong>{longDate(p.nextDay)}{timesOn(s, p.nextDay).includes("any") ? "" : ", after 5pm"}</strong></> : <>We're fully booked for the next two weeks. <Contact site={p.site} /> to get on the list.</>}
             </p>
           </div>
           <div class="hero-scale" style={`--lb:${START_LB}`} id="scale">
@@ -215,6 +217,12 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
         <div class="wrap">
           <h2>Good to know</h2>
           <dl class="faq">
+            {hours && (
+              <div>
+                <dt>When do you pick up?</dt>
+                <dd>We come {hours}. Pick the day that suits you when you book.</dd>
+              </div>
+            )}
             <div>
               <dt>When do I pay?</dt>
               <dd>

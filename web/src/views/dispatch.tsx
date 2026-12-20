@@ -435,6 +435,13 @@ export const SettingsPage = (p: { staff: Staff; flash: Flash; s: Settings; peopl
               </div>
             </fieldset>
           ))}
+          <fieldset class="route">
+            <legend>Days you only pick up after 5pm</legend>
+            <div class="pills">
+              {[1, 2, 3, 4, 5, 6, 0].map((d) => <label class="pill"><input type="checkbox" name="late_days" value={String(d)} checked={s.late_days.includes(d)} /><span>{DAY_NAMES[d]!.slice(0, 3)}</span></label>)}
+            </div>
+            <p class="field-hint">On your other days, customers can choose morning, afternoon, after 5pm or any time.</p>
+          </fieldset>
           <label class="field">Days off <small>One date per line, like {addDays(today(), 6)}. Customers can't pick these.</small><textarea name="closed_dates" rows={3}>{s.closed_dates.join("\n")}</textarea></label>
         </section>
         <section class="block">

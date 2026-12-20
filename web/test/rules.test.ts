@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { bestPlan, load, oneOff, planWeek, washLines } from "../public/js/pricing.js";
 import { rightAddress } from "../src/lib/address.ts";
 import { cityForZip } from "../src/lib/area.ts";
-import { addDays, isDate, today, weekday } from "../src/lib/dates.ts";
+import { addDays, daySpan, isDate, today, weekday } from "../src/lib/dates.ts";
 import { checkPassword, cleanPhone, hashPassword, token } from "../src/lib/ids.ts";
-import { DEFAULTS, openDays } from "../src/lib/settings.ts";
+import { DEFAULTS, openDays, pickupHours, timesOn } from "../src/lib/settings.ts";
 import { bill } from "../src/lib/store.ts";
 
 const base = {
@@ -90,6 +90,16 @@ test("open days follow route days, days off and the daily limit", () => {
   assert.deepEqual(openDays(s, "whittier", { "2026-12-21": 5 }, from), ["2026-12-28", "2026-12-30"]);
   assert.deepEqual(openDays(s, "la-habra", {}, from), ["2026-12-22", "2026-12-29"]);
   assert.deepEqual(openDays({ ...s, taking_bookings: false }, "whittier", {}, from), []);
+});
+
+test("weekday pickups are after 5pm, and weekends are any time", () => {
+  for (const d of ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2027-01-08"]) assert.deepEqual(timesOn(DEFAULTS, d), ["evening"], d);
+  for (const d of ["2026-12-26", "2026-12-27"]) assert.deepEqual(timesOn(DEFAULTS, d), ["morning", "afternoon", "evening", "any"], d);
+  assert.deepEqual(openDays(DEFAULTS, "whittier", {}, "2026-12-25").slice(0, 3), ["2026-12-26", "2026-12-27", "2026-12-28"]);
+  assert.equal(pickupHours(DEFAULTS), "after 5pm Monday to Friday, and any time Saturday and Sunday");
+  assert.equal(pickupHours({ ...DEFAULTS, late_days: [] }), "any time every day");
+  assert.equal(pickupHours({ ...DEFAULTS, route_days: { whittier: [1, 3], "la-habra": [5] } }), "after 5pm Monday, Wednesday and Friday");
+  assert.deepEqual([daySpan([0, 6]), daySpan([4]), daySpan([6, 0, 5]), daySpan([1, 2])], ["Saturday and Sunday", "Thursday", "Friday to Sunday", "Monday and Tuesday"]);
 });
 
 test("dates are Los Angeles days, through midnight, month ends and clock changes", () => {

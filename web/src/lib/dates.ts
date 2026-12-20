@@ -33,6 +33,16 @@ export const dayName = (iso: string) => fmt(iso, { weekday: "long" });
 
 export const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 
+/** "Monday to Friday", "Saturday and Sunday", or "Monday, Wednesday and Friday". */
+export function daySpan(days: number[]): string {
+  const week = [1, 2, 3, 4, 5, 6, 0].filter((d) => days.includes(d));
+  const names = week.map((d) => DAY_NAMES[d]!);
+  const inARow = week.every((d, i) => !i || d === (week[i - 1]! + 1) % 7);
+  if (week.length === 7) return "every day";
+  if (week.length > 2 && inARow) return `${names[0]} to ${names.at(-1)}`;
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "";
+}
+
 /** Today / Tomorrow / Thu, Dec 24 */
 export function relativeDay(iso: string, now = today()): string {
   if (iso === now) return "Today";

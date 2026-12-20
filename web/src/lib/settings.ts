@@ -1,6 +1,6 @@
 import type { Plan } from "../../public/js/pricing.js";
-import { addDays, today, weekday } from "./dates.ts";
-import type { CityId } from "./area.ts";
+import { CITY_IDS, WINDOWS, type CityId, type WindowId } from "./area.ts";
+import { addDays, daySpan, today, weekday } from "./dates.ts";
 
 /** Everything the owner can change from the dispatch board. */
 export interface Settings {
@@ -10,6 +10,8 @@ export interface Settings {
   comforter_cents: number;
   plans: Plan[];
   route_days: Record<CityId, number[]>;
+  /** Days we only pick up after 5pm. 0 is Sunday. */
+  late_days: number[];
   pickups_per_day: number;
   closed_dates: string[];
   taking_bookings: boolean;
@@ -30,7 +32,8 @@ export const DEFAULTS: Settings = {
     { id: "plus", name: "Plus", price_cents: 6900, included_lb: 30 },
     { id: "family", name: "Family", price_cents: 10900, included_lb: 50 },
   ],
-  route_days: { whittier: [1, 2, 3, 4, 5], "la-habra": [1, 2, 3, 4, 5] },
+  route_days: { whittier: [0, 1, 2, 3, 4, 5, 6], "la-habra": [0, 1, 2, 3, 4, 5, 6] },
+  late_days: [1, 2, 3, 4, 5],
   pickups_per_day: 5,
   closed_dates: ["2026-12-25", "2027-01-01"],
   taking_bookings: true,
@@ -50,6 +53,18 @@ export async function saveSettings(db: D1Database, s: Settings) {
     .prepare("INSERT INTO settings (key, value) VALUES ('site', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
     .bind(JSON.stringify(s))
     .run();
+}
+
+/** The pickup times a customer can choose on a day. */
+export const timesOn = (s: Settings, date: string): WindowId[] =>
+  s.late_days.includes(weekday(date)) ? ["evening"] : (Object.keys(WINDOWS) as WindowId[]);
+
+/** "after 5pm Monday to Friday, and any time Saturday and Sunday" */
+export function pickupHours(s: Settings): string {
+  const days = [...new Set(CITY_IDS.flatMap((c) => s.route_days[c]))];
+  const late = days.filter((d) => s.late_days.includes(d));
+  const free = days.filter((d) => !s.late_days.includes(d));
+  return [late.length ? `after 5pm ${daySpan(late)}` : "", free.length ? `any time ${daySpan(free)}` : ""].filter(Boolean).join(", and ");
 }
 
 export const BOOKING_DAYS = 14;

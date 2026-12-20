@@ -5,14 +5,14 @@ import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import type { App, Env, Staff } from "./env.ts";
 import { rightAddress } from "./lib/address.ts";
-import { CITY_IDS, DETERGENTS, WINDOWS, cityForZip, windowName, type CityId } from "./lib/area.ts";
+import { CITY_IDS, DETERGENTS, WINDOWS, cityForZip, windowName, type CityId, type WindowId } from "./lib/area.ts";
 import { currentStaff, passwordLink, signIn, signOut, staffForLink } from "./lib/auth.ts";
 import { tellingDrivers, tellPlan, tellTicket, welcomeDriver } from "./lib/notify.ts";
-import { addDays, isDate, longDate, shortDate, today } from "./lib/dates.ts";
+import { addDays, dayName, isDate, longDate, shortDate, today } from "./lib/dates.ts";
 import { alertOwner, sendMail } from "./lib/email.ts";
 import type { TicketNews } from "./lib/letters.ts";
 import { checkPassword, cleanPhone, hashPassword, sha256, showPhone, token } from "./lib/ids.ts";
-import { bookedCounts, getSettings, openDays, saveSettings, type Settings } from "./lib/settings.ts";
+import { bookedCounts, getSettings, openDays, saveSettings, timesOn, type Settings } from "./lib/settings.ts";
 import { load, money } from "../public/js/pricing.js";
 import * as store from "./lib/store.ts";
 import { Problem, ticketNo, type Driver, type Order, type Subscription } from "./lib/store.ts";
@@ -55,6 +55,10 @@ const text = (f: FormData | Record<string, unknown>, k: string, max = 200) => {
 const form = (c: C) => c.req.formData();
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ip = (c: C) => c.req.header("cf-connecting-ip") ?? "local";
+
+/** What they picked, or "any time" narrowed to after 5pm on the days that is all we offer. */
+const bestTime = (s: Settings, date: string, win: string) =>
+  win in WINDOWS && win !== "any" ? win : timesOn(s, date).includes("any") ? "any" : "evening";
 
 async function allDays(c: C, s: Settings): Promise<Record<CityId, string[]>> {
   const booked = await bookedCounts(c.env.DB);
@@ -120,13 +124,14 @@ app.post("/book", async (c) => {
     const open = openDays(s, city, await bookedCounts(c.env.DB)).filter((d) => !plan || d <= addDays(today(), 6));
     if (!v.date) errors.date = "Pick a day.";
     else if (!open.includes(v.date)) errors.date = "That day just filled up. Pick another one.";
+    else if (["morning", "afternoon"].includes(v.window!) && !timesOn(s, v.date).includes(v.window as WindowId)) errors.window = `On ${dayName(v.date)}s we pick up after 5pm.`;
   }
   if (Object.keys(errors).length) return bookPage(c, v, errors, 400);
 
   const lb = Number(v.est_lb);
   const booking: store.Booking = {
     name: v.name!, phone: phone!, email: v.email!.toLowerCase(), address: v.address!, unit: v.unit!, city: city!, zip: v.zip!, date: v.date!,
-    window: v.window! in WINDOWS ? v.window! : "any", detergent: v.detergent! in DETERGENTS ? v.detergent! : "scented", notes: v.notes!,
+    window: bestTime(s, v.date!, v.window!), detergent: v.detergent! in DETERGENTS ? v.detergent! : "scented", notes: v.notes!,
     est_lb: (lb > 0 || (bulky && v.est_lb === "0")) && lb <= 500 ? lb : null, comforters: bulky, referral: v.referral!,
   };
   try {
@@ -467,9 +472,10 @@ async function orderAction(c: C, t: store.Ticket): Promise<string | void> {
     }
     case "move": {
       const date = text(f, "date");
-      const win = text(f, "window");
+      const asked = text(f, "window");
       if (!isDate(date) || date < today()) throw new Problem("Pick today or a later day.");
-      if (!(win in WINDOWS)) throw new Problem("Pick a time.");
+      if (!(asked in WINDOWS)) throw new Problem("Pick a time.");
+      const win = bestTime(await getSettings(c.env.DB), date, asked);
       if (t.status !== "new" && t.status !== "confirmed") throw new Problem("This ticket is already picked up.");
       try {
         await c.env.DB.batch([
@@ -603,6 +609,7 @@ desk.post("/settings", (c) => act(c, "/dispatch/settings", async () => {
       included_lb: whole(`plan_lb_${p.id}`, `Pounds in the ${p.name} plan`, 300, 1),
     })),
     route_days: Object.fromEntries(CITY_IDS.map((id) => [id, f.getAll(`days_${id}`).map(Number).filter((d) => d >= 0 && d <= 6)])) as Settings["route_days"],
+    late_days: f.getAll("late_days").map(Number).filter((d) => d >= 0 && d <= 6),
     pickups_per_day: whole("pickups_per_day", "Most pickups in one day", 100, 1),
     closed_dates: [...new Set(closed)].sort(),
     taking_bookings: text(f, "taking_bookings") === "yes",

@@ -42,6 +42,19 @@ function showDays() {
         : "";
 }
 
+// On some days we only come after 5pm, so that is the only time offered.
+const pickedDay = () => Object.values(cities).flatMap((c) => c.days).find((x) => x.d === picked("date"));
+let wanted = picked("window") || "any"; // their own choice, kept while they look at other days
+function showTimes() {
+  const day = pickedDay();
+  $("window-field").hidden = !day;
+  if (!day) return;
+  for (const input of form.querySelectorAll('input[name="window"]')) {
+    input.closest("label").hidden = day.late && input.value !== "evening";
+    input.checked = input.value === (day.late ? "evening" : wanted);
+  }
+}
+
 const row = (label, cents, cls = "") => {
   const div = document.createElement("div");
   div.className = cls;
@@ -59,8 +72,9 @@ function showTicket() {
   $("s-plan").textContent = p ? `${p.name}, every week` : "One-off wash";
   $("s-city").textContent = city()?.name ?? "Enter your ZIP";
   $("s-det").textContent = picked("detergent") === "fragrance-free" ? "Fragrance-free" : "Scented";
-  const day = Object.values(cities).flatMap((c) => c.days).find((x) => x.d === picked("date"));
-  $("s-day").textContent = day ? day.long : "Pick a day";
+  const day = pickedDay();
+  const time = picked("window") === "any" ? "" : `, ${form.querySelector('input[name="window"]:checked').nextElementSibling.textContent.toLowerCase()}`;
+  $("s-day").textContent = day ? day.long + time : "Pick a day";
 
   if (p) {
     const w = planWeek(lb, p, rates.rate_cents);
@@ -97,7 +111,9 @@ function showTicket() {
 }
 
 form.addEventListener("input", (e) => {
+  if (e.target.name === "window" && !pickedDay()?.late) wanted = e.target.value;
   if (e.target.name === "zip" || e.target.name === "plan") showDays();
+  showTimes();
   e.target.removeAttribute?.("aria-invalid");
   showTicket();
 });
@@ -117,6 +133,7 @@ form.addEventListener("submit", () => {
 addEventListener("pageshow", () => {
   $("submit").disabled = !Object.values(cities).some((c) => c.days.length);
   showDays();
+  showTimes();
   showTicket();
 });
 document.querySelector('[aria-invalid="true"]')?.focus();

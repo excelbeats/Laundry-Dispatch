@@ -263,6 +263,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px
 .stepper input { width: 5.5rem; text-align: center; font-weight: 700; font-size: 1.2rem; }
 .stepper button { width: 3rem; border: 1.5px solid #8ba6cc; border-radius: 8px; background: #fff; font-size: 1.4rem; line-height: 1; }
 .stepper button:hover { border-color: var(--blue); }
+.hours { margin: 0.25rem 0 0.5rem; font-weight: 600; }
 .days { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.2rem, 1fr)); gap: 0.5rem; margin-top: 0.75rem; }
 .days .pill span { text-align: center; }
 .days:empty { display: none; }
