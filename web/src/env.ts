@@ -6,7 +6,6 @@ export interface Env {
   SITE_URL: string;
   CONTACT_EMAIL: string;
   ALERT_EMAIL: string;
-  OWNER_EMAIL: string;
   STRIPE_SECRET_KEY?: string;
 }
 

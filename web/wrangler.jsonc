@@ -24,8 +24,7 @@
   "vars": {
     "SITE_URL": "https://laundrydispatch.com",
     "CONTACT_EMAIL": "payments@laundrydispatch.com",
-    "ALERT_EMAIL": "biz.finaltouch@gmail.com",
-    "OWNER_EMAIL": "easysitemakers@gmail.com"
+    "ALERT_EMAIL": "biz.finaltouch@gmail.com"
   },
   // Secret, set with `npx wrangler secret put STRIPE_SECRET_KEY`. Until it exists
   // the site still takes bookings and the board tracks cash and Zelle.
