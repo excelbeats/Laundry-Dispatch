@@ -12,6 +12,8 @@ export function cityForZip(zip: string): CityId | null {
 
 export const WINDOWS = { early: "6am to 8am", morning: "Morning", afternoon: "Afternoon", evening: "After 5pm", either: "6am to 8am or after 5pm", any: "Any time" } as const;
 export type WindowId = keyof typeof WINDOWS;
+/** Where a pickup falls in a day's route: early ones first, after 5pm last, anything flexible in between. */
+export const windowRank = (id: string) => ({ early: 0, morning: 0, evening: 2 })[id] ?? 1;
 export const windowName = (id: string) => WINDOWS[id as WindowId] ?? WINDOWS.any;
 
 export const DETERGENTS = { scented: "Scented", "fragrance-free": "Fragrance-free" } as const;

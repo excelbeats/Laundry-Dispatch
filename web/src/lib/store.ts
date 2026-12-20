@@ -13,7 +13,7 @@ export type OrderStatus = "new" | "confirmed" | "picked_up" | "ready" | "deliver
 export interface Customer {
   id: number; phone: string; name: string; email: string; referral_code: string; credit_cents: number; stripe_customer_id: string | null;
 }
-export interface Driver { id: number; name: string; phone: string; email: string; token: string; active: number }
+export interface Driver { id: number; name: string; phone: string; email: string; token: string; active: number; can_approve: number }
 export interface Subscription {
   id: number; token: string; customer_id: number; status: "checkout" | "requested" | "active" | "ending" | "cancelled";
   plan_id: string; plan_name: string; price_cents: number; included_lb: number; rate_cents: number; comforter_cents: number; next_date: string;
@@ -175,7 +175,7 @@ export async function announce(env: Env, t: Ticket) {
       ...(t.comforters ? [`They're sending ${comforters(t.comforters)}.`] : []),
       ...(t.card_label ? [`Card on file: ${t.card_label}. It's charged when the weight goes in.`] : []),
       ...(t.notes ? [`Notes: ${t.notes}`] : []),
-    ]),
+    ], { approve: true }),
     tellTicket(env, t.id, "booked"),
   ]);
 }
@@ -393,6 +393,15 @@ export async function moveTo(env: Env, t: Ticket, status: keyof typeof STEPS, wh
     env.DB.prepare(`UPDATE orders SET status = ?${step.stamp ? `, ${step.stamp} = datetime('now')` : ""} WHERE id = ? AND status = ?`).bind(status, t.id, t.status),
     logEvent(env.DB, t.id, who, step.say),
   ]);
+}
+
+/** A driver who may approve bookings says yes to one. It goes on their route, unless someone else already has it. */
+export async function approveAsDriver(env: Env, t: Ticket, driver: Driver): Promise<void> {
+  if (!driver.can_approve) throw new Problem("Dispatch approves new bookings.");
+  if (t.status === "cancelled" || t.status === "skipped") throw new Problem(`${t.name} cancelled, so there's nothing to pick up.`);
+  if (t.status !== "new" && t.status !== "confirmed") throw new Problem(`${t.name} is already picked up.`);
+  await moveTo(env, t, "confirmed", `driver ${driver.name}`);
+  await env.DB.prepare("UPDATE orders SET pickup_driver_id = ? WHERE id = ? AND status = 'confirmed' AND pickup_driver_id IS NULL").bind(driver.id, t.id).run();
 }
 
 const BACK: Partial<Record<OrderStatus, OrderStatus>> = { confirmed: "new", picked_up: "confirmed", ready: "picked_up", delivered: "ready", cancelled: "confirmed" };
@@ -670,7 +679,7 @@ export async function checkPlanPayment(env: Env, sub: Subscription): Promise<boo
     await alertOwner(env, `Plan paid: ${c.name}, ${sub.plan_name}`, [
       `${c.name}, ${showPhone(c.phone)}, paid for the ${sub.plan_name} plan (${money(sub.price_cents)} a week).`,
       `First pickup ${shortDate(first?.d ?? sub.next_date)}, ${windowName(sub.pickup_window).toLowerCase()}, ${fullAddress(sub)}.`,
-    ]);
+    ], { approve: true });
   }
   return started;
 }

@@ -341,12 +341,12 @@ export const Drivers = (p: { staff: Staff; flash: Flash; drivers: Driver[]; stop
   <Shell tab="drivers" staff={p.staff} flash={p.flash}>
     <section class="block">
       <h2>Drivers</h2>
-      <p class="sub">Drivers don't need an account. Their route link always shows their latest stops. Add an email and they hear about new, moved and cancelled stops by themselves.</p>
+      <p class="sub">Drivers don't need an account. Their route link always shows their latest stops. Add an email and they hear about new, moved and cancelled stops by themselves. A driver who can approve bookings sees new ones on their route page, with an Approve button.</p>
       <div class="grid-cards">
         {p.drivers.map((d) => (
           <article class="ticket card">
             <div class="ticket-head"><span class="ticket-title">{d.name}</span></div>
-            <p class="card-meta"><span>{showPhone(d.phone)}</span><span>{d.email || "No email, so text them"}</span><span>{p.stops[d.id] ?? 0} open stop{p.stops[d.id] === 1 ? "" : "s"}</span></p>
+            <p class="card-meta"><span>{showPhone(d.phone)}</span><span>{d.email || "No email, so text them"}</span><span>{p.stops[d.id] ?? 0} open stop{p.stops[d.id] === 1 ? "" : "s"}</span>{d.can_approve ? <span>Can approve bookings</span> : null}</p>
             <div class="card-next">
               <a class="btn btn-s" href={smsLink(d.phone, driverText(d, p.site, p.stops[d.id] ?? 0))}>Text the route</a>
               <a class="btn btn-s btn-line" href={`/run/${d.token}`} target="_blank">See their route</a>
@@ -357,6 +357,7 @@ export const Drivers = (p: { staff: Staff; flash: Flash; drivers: Driver[]; stop
                 <label class="field">Name<input name="name" maxlength={60} value={d.name} required /></label>
                 <label class="field">Mobile number<input name="phone" type="tel" maxlength={20} value={showPhone(d.phone)} required /></label>
                 <label class="field">Email for stop alerts<input name="email" type="email" maxlength={120} value={d.email} /></label>
+                <label class="tick"><input type="checkbox" name="can_approve" value="yes" checked={Boolean(d.can_approve)} /> Can approve new bookings</label>
                 <button class="btn btn-s">Save</button>
               </form>
               <div class="more-row">
@@ -375,6 +376,7 @@ export const Drivers = (p: { staff: Staff; flash: Flash; drivers: Driver[]; stop
         <label class="field">Name<input name="name" maxlength={60} required /></label>
         <label class="field">Mobile number<input name="phone" type="tel" maxlength={20} required /></label>
         <label class="field">Email for stop alerts <small>Optional</small><input name="email" type="email" maxlength={120} /></label>
+        <label class="tick"><input type="checkbox" name="can_approve" value="yes" /> Can approve new bookings</label>
         <button class="btn">Add driver</button>
       </form>
     </section>
@@ -495,7 +497,7 @@ export const SettingsPage = (p: { staff: Staff; flash: Flash; s: Settings; peopl
 
 // ---------- the driver's route sheet ----------
 
-export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "delivery" })[]; toWeigh: T[]; later: T[]; flash: Flash; dispatchPhone: string }) => {
+export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "delivery" })[]; toWeigh: T[]; fresh: T[]; later: T[]; flash: Flash; dispatchPhone: string }) => {
   const addresses = p.stops.map(fullAddress);
   const route = addresses.length > 1
     ? `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${encodeURIComponent(addresses.at(-1)!)}&waypoints=${encodeURIComponent(addresses.slice(0, -1).slice(0, 9).join("|"))}`
@@ -506,8 +508,9 @@ export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "del
       <main class="bench run">
         {p.flash.bad && <Notice kind="bad">{p.flash.bad}</Notice>}
         {p.flash.ok && <Notice kind="good">{p.flash.ok}</Notice>}
-        <h1>{p.stops.length ? `${p.stops.length} stop${p.stops.length === 1 ? "" : "s"} today` : p.toWeigh.length ? `${p.toWeigh.length} to weigh` : "No stops right now"}</h1>
-        {!p.stops.length && !p.toWeigh.length && <p class="sub">You're clear. This page updates when dispatch gives you a stop.</p>}
+        <h1>{p.stops.length ? `${p.stops.length} stop${p.stops.length === 1 ? "" : "s"} today` : p.toWeigh.length ? `${p.toWeigh.length} to weigh` : p.fresh.length ? `${p.fresh.length} to approve` : "No stops right now"}</h1>
+        {p.fresh.length > 0 && (p.stops.length > 0 || p.toWeigh.length > 0) && <Notice kind="info"><a href="#approve">{p.fresh.length} new booking{p.fresh.length === 1 ? "" : "s"} to approve</a></Notice>}
+        {!p.stops.length && !p.toWeigh.length && !p.fresh.length && <p class="sub">You're clear. This page updates when dispatch gives you a stop.</p>}
         {p.toWeigh.length > 0 && (
           <section class="to-weigh" aria-label="To weigh">
             {p.stops.length > 0 && <h2>{p.toWeigh.length} to weigh</h2>}
@@ -550,10 +553,36 @@ export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "del
             </form>
           </article>
         ))}
+        {p.fresh.length > 0 && (
+          <section class="to-approve" id="approve" aria-label="New bookings">
+            {(p.stops.length > 0 || p.toWeigh.length > 0) && <h2>{p.fresh.length} to approve</h2>}
+            {p.fresh.map((t) => (
+              <article class="ticket stop" id={`n${t.id}`}>
+                <div class="ticket-head"><span class="leg leg-pickup">New booking</span><span class="serial">No. {ticketNo(t.id)}</span></div>
+                <p class="stop-name">{relativeDay(t.pickup_date)}, {windowName(t.pickup_window).toLowerCase()}</p>
+                <p class="stop-addr">{t.name}<br />{t.address}{t.unit && ` ${t.unit}`}<br />{cityName(t.city)} {t.zip}</p>
+                <p class="card-meta">
+                  <span>{t.plan_name ? `${t.plan_name} plan, up to ${pounds(t.included_lb)}` : `One-off${t.est_lb ? `, about ${pounds(t.est_lb)}` : ""}`}</span>
+                  {t.comforters ? <span>{comforters(t.comforters)}</span> : null}
+                  {t.pickup_driver_id && t.pickup_driver_id !== p.driver.id ? <span>{t.pickup_driver} is picking it up</span> : null}
+                </p>
+                {t.notes && <p class="card-notes">{t.notes}</p>}
+                <div class="stop-links">
+                  <a class="btn btn-line" href={mapLink(fullAddress(t))} target="_blank" rel="noopener">Map</a>
+                  <a class="btn btn-line" href={`tel:+1${t.phone}`}>Call</a>
+                  <a class="btn btn-line" href={`sms:+1${t.phone}`}>Text</a>
+                </div>
+                <form method="post" action={`/run/${p.driver.token}/${t.id}/approve`} class="stop-done">
+                  <button class="btn btn-big">{t.pickup_driver_id && t.pickup_driver_id !== p.driver.id ? "Approve" : "Approve and take it"}</button>
+                </form>
+              </article>
+            ))}
+          </section>
+        )}
         {p.later.length > 0 && (
-          <details class="later">
+          <details class="later" open={!p.stops.length}>
             <summary>Coming up, {p.later.length} more</summary>
-            <ul>{p.later.map((t) => <li><strong>{relativeDay(t.pickup_date)}</strong> {t.name}, {t.address}, {cityName(t.city)}</li>)}</ul>
+            <ul>{p.later.map((t) => <li><strong>{relativeDay(t.pickup_date)}, {windowName(t.pickup_window).toLowerCase()}</strong><br />{t.name}, {t.address}{t.unit && ` ${t.unit}`}, {cityName(t.city)}. <a href={`sms:+1${t.phone}`}>Text them</a></li>)}</ul>
           </details>
         )}
         {p.dispatchPhone && <p class="sub">Problem at a stop? <a href={`tel:+1${p.dispatchPhone}`}>Call dispatch</a></p>}

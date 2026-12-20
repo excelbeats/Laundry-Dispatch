@@ -135,6 +135,7 @@ th { font-size: 0.92rem; color: var(--ink-2); }
 .later { margin-top: 1.5rem; }
 .later li { padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
 .leg-weigh { color: var(--navy); }
+.to-approve { margin: 1.25rem 0 2rem; scroll-margin-top: 5rem; }
 .to-weigh { margin: 1.25rem 0 2rem; }
 .stop-weigh { flex-wrap: wrap; }
 .stop-weigh label { width: auto; flex: 1 1 8rem; }

@@ -40,6 +40,7 @@ The live key is set once with `npx wrangler secret put STRIPE_SECRET_KEY`. A tes
 
 - **The people in Settings > Alerts** get an email about every new booking, plan request, cancellation, declined card and odd weight.
   If the list is empty, alerts go to `ALERT_EMAIL`. Only people who can sign in get a link to the board in it.
+- **Drivers who can approve bookings** (a tick box on the Drivers page) see new bookings on their route link, with an Approve button that also puts the pickup on their route. Plan requests are still approved on the board.
 - **Drivers with an email** hear when a stop is added to their route, moved or dropped, whoever caused it. Giving a driver a whole day is one email.
   Drivers without an email are texted by hand from the Drivers page.
 

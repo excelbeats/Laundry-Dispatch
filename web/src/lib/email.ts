@@ -60,13 +60,19 @@ export async function sendMail(env: Env, m: Mail, x: Extra = {}): Promise<boolea
 }
 
 /** Tells everyone on the alert list in Settings. Only people who can sign in get a link to the board. */
-export async function alertOwner(env: Env, subject: string, lines: string[], path = "/dispatch") {
+export async function alertOwner(env: Env, subject: string, lines: string[], { path = "/dispatch", approve = false } = {}) {
   try {
     const { alert_emails } = await getSettings(env.DB);
     const staff = (await env.DB.prepare("SELECT email FROM staff").all<{ email: string }>()).results.map((s) => s.email);
-    const button = { label: "Open the dispatch board", url: env.SITE_URL + path };
+    // Someone who can't open the board may still be a driver who can approve the booking from their route.
+    const approvers = approve ? (await env.DB.prepare("SELECT email, token FROM drivers WHERE active = 1 AND can_approve = 1").all<{ email: string; token: string }>()).results : [];
+    const button = (to: string) => {
+      if (to === env.ALERT_EMAIL || staff.includes(to)) return { label: "Open the dispatch board", url: env.SITE_URL + path };
+      const driver = approvers.find((d) => d.email === to);
+      return driver && { label: "Approve it on your route", url: `${env.SITE_URL}/run/${driver.token}` };
+    };
     await Promise.all((alert_emails.length ? alert_emails : [env.ALERT_EMAIL]).map((to) =>
-      sendMail(env, { to, subject, lines, ...(to === env.ALERT_EMAIL || staff.includes(to) ? { button } : {}) })));
+      sendMail(env, { to, subject, lines, button: button(to) })));
   } catch (e) {
     console.error("alert failed", subject, e);
   }

@@ -5,7 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import type { App, Env, Staff } from "./env.ts";
 import { rightAddress } from "./lib/address.ts";
-import { CITY_IDS, DETERGENTS, WINDOWS, cityForZip, windowName, type CityId, type WindowId } from "./lib/area.ts";
+import { CITY_IDS, DETERGENTS, WINDOWS, cityForZip, windowName, windowRank, type CityId, type WindowId } from "./lib/area.ts";
 import { currentStaff, passwordLink, signIn, signOut, staffForLink } from "./lib/auth.ts";
 import { tellingDrivers, tellPlan, tellTicket, welcomeDriver } from "./lib/notify.ts";
 import { addDays, dayName, isDate, longDate, shortDate, today } from "./lib/dates.ts";
@@ -141,7 +141,7 @@ app.post("/book", async (c) => {
         `${customer.name}, ${showPhone(customer.phone)}, wants the ${plan.name} plan.`,
         `First pickup ${longDate(sub.next_date)}, ${windowName(sub.pickup_window).toLowerCase()}, ${store.fullAddress(sub)}.`,
         ...(sub.notes ? [`Notes: ${sub.notes}`] : []),
-      ], "/dispatch/plans"));
+      ], { path: "/dispatch/plans" }));
       c.executionCtx.waitUntil(tellPlan(c.env, sub.id, "requested"));
       return c.redirect(`/plan/${sub.token}`, 303);
     }
@@ -234,7 +234,7 @@ app.post("/plan/:token/:act{pay|cancel}", async (c) => {
     await tellingDrivers(c.env, await planStops(c.env.DB, sub.id), () => store.cancelPlan(c.env, sub, "customer"));
     if (before !== "cancelled" && before !== "ending") {
       const cust = (await store.customerById(c.env.DB, sub.customer_id))!;
-      c.executionCtx.waitUntil(alertOwner(c.env, `Plan cancelled: ${cust.name}`, [`${cust.name}, ${showPhone(cust.phone)}, cancelled the ${sub.plan_name} plan.`], "/dispatch/plans"));
+      c.executionCtx.waitUntil(alertOwner(c.env, `Plan cancelled: ${cust.name}`, [`${cust.name}, ${showPhone(cust.phone)}, cancelled the ${sub.plan_name} plan.`], { path: "/dispatch/plans" }));
       c.executionCtx.waitUntil(tellPlan(c.env, sub.id, "cancelled"));
     }
     return c.redirect(`/plan/${sub.token}`, 303);
@@ -521,7 +521,7 @@ desk.post("/plans/:id{[0-9]+}/:act{approve|start|cancel}", (c) => act(c, "/dispa
 desk.get("/drivers", async (c) => c.html(doc(<ui.Drivers staff={c.get("staff")} flash={flash(c)} drivers={await activeDrivers(c.env.DB)} stops={await stopCounts(c.env.DB)} site={c.env.SITE_URL} />)));
 desk.post("/drivers", (c) => act(c, "/dispatch/drivers", async () => {
   const d = typedDriver(await form(c));
-  const row = await c.env.DB.prepare("INSERT INTO drivers (name, phone, email, token) VALUES (?, ?, ?, ?) RETURNING id").bind(d.name, d.phone, d.email, token()).first<{ id: number }>();
+  const row = await c.env.DB.prepare("INSERT INTO drivers (name, phone, email, can_approve, token) VALUES (?, ?, ?, ?, ?) RETURNING id").bind(d.name, d.phone, d.email, d.can_approve, token()).first<{ id: number }>();
   return `${d.name} is added. ${(await welcomeDriver(c.env, row!.id)) ? "We emailed them their route link." : "Text them their route link."}`;
 }));
 function typedDriver(f: FormData) {
@@ -530,7 +530,7 @@ function typedDriver(f: FormData) {
   const email = text(f, "email", 120).toLowerCase();
   if (!name || !phone) throw new Problem("Enter the driver's name and a 10-digit mobile number.");
   if (email && !EMAIL.test(email)) throw new Problem("Check the driver's email address, or leave it blank.");
-  return { name, phone, email };
+  return { name, phone, email, can_approve: text(f, "can_approve") === "yes" ? 1 : 0 };
 }
 desk.post("/drivers/:id{[0-9]+}/:act{save|newlink|remove}", (c) => act(c, "/dispatch/drivers", async () => {
   const id = Number(c.req.param("id"));
@@ -538,7 +538,7 @@ desk.post("/drivers/:id{[0-9]+}/:act{save|newlink|remove}", (c) => act(c, "/disp
     const d = typedDriver(await form(c));
     const old = await c.env.DB.prepare("SELECT * FROM drivers WHERE id = ? AND active = 1").bind(id).first<Driver>();
     if (!old) throw new Problem("That driver was removed.");
-    await c.env.DB.prepare("UPDATE drivers SET name = ?, phone = ?, email = ? WHERE id = ?").bind(d.name, d.phone, d.email, id).run();
+    await c.env.DB.prepare("UPDATE drivers SET name = ?, phone = ?, email = ?, can_approve = ? WHERE id = ?").bind(d.name, d.phone, d.email, d.can_approve, id).run();
     return `${d.name} is saved.${d.email && d.email !== old.email && (await welcomeDriver(c.env, id)) ? " We emailed them their route link." : ""}`;
   }
   if (c.req.param("act") === "newlink") {
@@ -646,16 +646,19 @@ app.get("/run/:token", async (c) => {
   const site = await siteInfo(c);
   if (!driver) return c.html(doc(<Missing site={site} title="This route link has stopped working" text="Ask dispatch to text you a new one." />), 404);
   const now = today();
-  const [pickups, deliveries, toWeigh] = await Promise.all([
+  const [pickups, deliveries, toWeigh, fresh] = await Promise.all([
     store.tickets(c.env.DB, "WHERE o.status = 'confirmed' AND o.pickup_driver_id = ? ORDER BY o.pickup_date, o.zip, o.id", driver.id),
     store.tickets(c.env.DB, "WHERE o.status = 'ready' AND o.delivery_driver_id = ? ORDER BY o.zip, o.id", driver.id),
     store.tickets(c.env.DB, "WHERE o.status = 'picked_up' AND o.pickup_driver_id = ? AND o.weight_lb IS NULL ORDER BY o.picked_up_at", driver.id),
+    driver.can_approve ? store.tickets(c.env.DB, "WHERE o.status = 'new' AND o.card_state != 'needed' ORDER BY o.pickup_date, o.id") : [],
   ]);
+  const rank = (t: { leg?: string; pickup_window: string }) => (t.leg === "delivery" ? 1 : windowRank(t.pickup_window));
   const stops = [
     ...deliveries.map((t) => ({ ...t, leg: "delivery" as const })),
     ...pickups.filter((t) => t.pickup_date <= now).map((t) => ({ ...t, leg: "pickup" as const })),
-  ].sort((a, b) => a.zip.localeCompare(b.zip));
-  return c.html(doc(<ui.RunSheet driver={driver} stops={stops} toWeigh={toWeigh} later={pickups.filter((t) => t.pickup_date > now)} flash={flash(c)} dispatchPhone={site.settings.phone} />));
+  ].sort((a, b) => rank(a) - rank(b) || a.zip.localeCompare(b.zip));
+  const later = pickups.filter((t) => t.pickup_date > now).sort((a, b) => a.pickup_date.localeCompare(b.pickup_date) || rank(a) - rank(b));
+  return c.html(doc(<ui.RunSheet driver={driver} stops={stops} toWeigh={toWeigh} fresh={fresh} later={later} flash={flash(c)} dispatchPhone={site.settings.phone} />));
 });
 
 /** The driver's own ticket to weigh. Anything far over what the customer expected goes to dispatch, in case it's a typo. */
@@ -693,6 +696,21 @@ app.post("/run/:token/:id{[0-9]+}/weigh", async (c) => {
     const { t, w } = await driverWeight(c, driver, (k) => text(f, k, 10));
     sameTotal(t, w, text(f, "cents"));
     return `${t.name}: ${await store.weighAndCharge(c.env, t, w, `driver ${driver.name}`)}`;
+  });
+});
+
+app.post("/run/:token/:id{[0-9]+}/approve", async (c) => {
+  const driver = await driverFor(c);
+  if (!driver) return c.redirect(`/run/${c.req.param("token")}`, 303);
+  return act(c, `/run/${driver.token}`, async () => {
+    const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
+    if (!t) throw new Problem("That ticket doesn't exist.");
+    const other = t.pickup_driver_id !== null && t.pickup_driver_id !== driver.id;
+    const job = () => store.approveAsDriver(c.env, t, driver);
+    await (other ? tellingDrivers(c.env, [t], job) : job());
+    const mine = (await store.ticketById(c.env.DB, t.id))!.pickup_driver_id === driver.id;
+    const told = t.status === "confirmed" || (await tellTicket(c.env, t.id, "confirmed"));
+    return `${t.name} is approved${mine ? " and on your route" : ", and another driver has the pickup"}.${t.status === "confirmed" ? "" : told ? " We emailed them." : ` Text them at ${showPhone(t.phone)} so they know.`}`;
   });
 });
 
