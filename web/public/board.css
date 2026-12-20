@@ -134,3 +134,7 @@ th { font-size: 0.92rem; color: var(--ink-2); }
 .stop-done .btn { flex: 1; }
 .later { margin-top: 1.5rem; }
 .later li { padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
+.leg-weigh { color: var(--navy); }
+.to-weigh { margin: 1.25rem 0 2rem; }
+.stop-weigh label { width: 7rem; }
+.check-back { margin-top: 1rem; text-align: center; }

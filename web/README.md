@@ -21,9 +21,24 @@ The live key is set once with `npx wrangler secret put STRIPE_SECRET_KEY`. A tes
 ## Where things are
 
 - `src/index.tsx`: every route, and the job that runs every 10 minutes
-- `src/lib/store.ts`: orders, plans, billing and payments
+- `src/lib/store.ts`: orders, plans, billing and payments. `stripe.ts` holds the calls to Stripe
 - `src/lib/settings.ts`: default prices, plans and route days. The dispatcher changes them in Settings, which wins over these
 - `src/views/`: pages. `public/js/pricing.js` is shared by the site and the server, so quotes and bills always match
+
+## How money moves
+
+- **One-off washes:** booking saves a card with Stripe (nothing is charged). Entering the weight shows the total, and one tap
+  charges the card and emails the receipt. Drivers can do this from their route link, up to double what the customer expected.
+- **Declined:** the customer gets a link to pay with another card, the owner gets an alert, and the board offers "Try the card again".
+- **Wrong weight:** correcting a paid ticket downward refunds the difference. A paid total never goes up.
+- **Weekly plans:** Stripe bills the card every week, and extra pounds go on the next bill.
+- A saved card is reused only on the device that saved it. Knowing someone's phone number never reaches their card.
+- With no Stripe key set, none of this shows, and customers are told we'll text them how to pay.
+
+## Emails
+
+Cloudflare Email Sending delivers them from `orders@laundrydispatch.com`, and replies go to `CONTACT_EMAIL`. The wording is in
+`src/lib/letters.ts`. Each update is sent once, recorded in the `emails` table. People who stop them are in `email_off`.
 
 ## Good to know
 

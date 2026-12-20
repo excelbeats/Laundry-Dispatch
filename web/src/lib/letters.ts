@@ -5,7 +5,7 @@ import type { Subscription, Ticket } from "./store.ts";
 
 // What each customer email says. No sending happens here, so the wording can be tested.
 
-export type TicketNews = "booked" | "confirmed" | "moved" | "reminder" | "ready" | "total" | "delivered" | "paid" | "cancelled" | "skipped";
+export type TicketNews = "booked" | "confirmed" | "moved" | "reminder" | "ready" | "total" | "delivered" | "paid" | "declined" | "refunded" | "cancelled" | "skipped";
 export type PlanNews = "requested" | "approved" | "started" | "cancelled";
 
 export interface Letter {
@@ -35,18 +35,21 @@ export function ticketLetter(news: TicketNews, t: Ticket, site: string, cards: b
   const total = t.total_cents ?? 0;
   const due = t.pay_status === "unpaid" && total > 0;
   const cardPlan = Boolean(t.subscription_id && t.stripe_subscription_id);
-  const pay = due && cards ? { label: `Pay ${money(total)}`, url } : open;
+  const onFile = due && t.card_state === "saved"; // it charges by itself
+  const pay = due && cards && !onFile ? { label: `Pay ${money(total)}`, url } : open;
   const bill: [string, string][] = [["Ticket", `No. ${no}`], ["Weight", pounds(t.weight_lb ?? 0)], ...(cardPlan && !due ? [] : [["Total", money(total)] as [string, string]])];
-  const howToPay = due ? (cards ? "You can pay by card from your ticket." : "We'll text you how to pay.")
+  const howToPay = onFile ? `We'll charge your ${t.card_label}.` : due ? (cards ? "You can pay by card from your ticket." : "We'll text you how to pay.")
     : cardPlan ? (total > 0 ? `You went over your plan's pounds this week, so ${money(total)} goes on your next bill.` : "It's all covered by your plan.")
-    : "There's nothing left to pay.";
+    : total > 0 ? "It's already paid." : "There's nothing to pay.";
 
   switch (news) {
     case "booked":
       return {
         kind: "booked", subject: `We have your pickup request for ${shortDate(t.pickup_date)}`,
-        lines: [hi, "Thanks for booking. We'll confirm your pickup soon. Nothing is charged today."],
-        facts: [["Ticket", `No. ${no}`], ["Pickup", when]], button: open,
+        lines: [hi, t.card_state === "saved"
+          ? `Thanks for booking. We'll confirm your pickup soon. Nothing is charged today. After we weigh your laundry we charge your ${t.card_label} and email you the receipt.`
+          : "Thanks for booking. We'll confirm your pickup soon. Nothing is charged today."],
+        facts: [["Ticket", `No. ${no}`], ["Pickup", when], ...(t.card_label ? [["Card", t.card_label] as [string, string]] : [])], button: open,
       };
     case "confirmed":
       return {
@@ -86,8 +89,19 @@ export function ticketLetter(news: TicketNews, t: Ticket, site: string, cards: b
     case "paid":
       return {
         kind: "paid", subject: `Receipt: ${money(total)} for ticket ${no}`,
-        lines: [hi, "We got your payment. Thank you!"],
+        lines: [hi, t.card_state === "saved" && t.pay_method === "card" ? `We weighed your laundry and charged your ${t.card_label}. Thank you!` : "We got your payment. Thank you!"],
         facts: [["Ticket", `No. ${no}`], ["Weight", pounds(t.weight_lb ?? 0)], ["Paid", `${money(total)}${t.pay_method && t.pay_method !== "other" ? ` by ${t.pay_method}` : ""}`]], button: open,
+      };
+    case "declined":
+      return {
+        kind: `declined-${t.charge_tries}`, subject: `Your card didn't go through for ${money(total)}`,
+        lines: [hi, `We weighed your laundry and tried your ${t.card_label}, but the bank declined it. Please pay with another card.`], facts: bill, button: pay,
+      };
+    case "refunded":
+      return {
+        kind: `refunded-${total}`, subject: `Corrected total and refund for ticket ${no}`,
+        lines: [hi, "We corrected your ticket and sent the difference back to your card. Banks usually take 5 to 10 days to show it."],
+        facts: [...bill, ["Refunded so far", money(t.refunded_cents)]], button: open,
       };
     case "cancelled":
       return {

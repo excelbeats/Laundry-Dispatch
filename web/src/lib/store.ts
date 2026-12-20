@@ -1,7 +1,7 @@
 import type { Env } from "../env.ts";
 import { money, oneOff, planWeek, pounds, type Line, type Plan } from "../../public/js/pricing.js";
 import { CITIES, windowName, type CityId } from "./area.ts";
-import { addDays, hourNow, shortDate, today } from "./dates.ts";
+import { addDays, hourNow, longDate, shortDate, today } from "./dates.ts";
 import { alertOwner } from "./email.ts";
 import { referralCode, showPhone, token } from "./ids.ts";
 import { tellPlan, tellTicket } from "./notify.ts";
@@ -30,6 +30,8 @@ export interface Order {
   stripe_session_id: string | null; stripe_invoice_item_id: string | null;
   pickup_driver_id: number | null; delivery_driver_id: number | null;
   created_at: string; picked_up_at: string | null; ready_at: string | null; delivered_at: string | null; paid_at: string | null; email: string;
+  card_state: "" | "needed" | "saved" | "failed"; card_id: string | null; card_customer: string | null; card_label: string; card_session_id: string | null;
+  charging: number; charge_tries: number; stripe_payment_id: string | null; refunded_cents: number;
 }
 /** An order with the names the screens need. */
 export interface Ticket extends Order {
@@ -103,7 +105,7 @@ export interface Booking {
 
 /** How many "first pickup fee waived" spots are left. */
 export async function freeFeeSpots(db: D1Database, s: Settings): Promise<number> {
-  const used = await db.prepare("SELECT COUNT(*) n FROM orders WHERE fee_waived = 1 AND status != 'cancelled'").first<{ n: number }>();
+  const used = await db.prepare("SELECT COUNT(*) n FROM orders WHERE fee_waived = 1 AND status != 'cancelled' AND card_state != 'needed'").first<{ n: number }>();
   return Math.max(0, s.free_first_fee_spots - (used?.n ?? 0));
 }
 
@@ -113,7 +115,7 @@ async function findOrMakeCustomer(db: D1Database, b: Booking): Promise<{ custome
     const email = b.email || existing.email;
     await db.prepare("UPDATE customers SET name = ?, email = ? WHERE id = ?").bind(b.name, email, existing.id).run();
     const past = await db
-      .prepare("SELECT (SELECT COUNT(*) FROM orders WHERE customer_id = ?1 AND status != 'cancelled') + (SELECT COUNT(*) FROM subscriptions WHERE customer_id = ?1 AND status IN ('requested','active','ending')) n")
+      .prepare("SELECT (SELECT COUNT(*) FROM orders WHERE customer_id = ?1 AND status != 'cancelled' AND card_state != 'needed') + (SELECT COUNT(*) FROM subscriptions WHERE customer_id = ?1 AND status IN ('requested','active','ending')) n")
       .bind(existing.id)
       .first<{ n: number }>();
     return { customer: { ...existing, name: b.name, email }, isNew: !past?.n };
@@ -133,18 +135,84 @@ async function findReferrer(db: D1Database, code: string, self: Customer, isNew:
   return r;
 }
 
-export async function bookOneOff(env: Env, s: Settings, b: Booking): Promise<Ticket> {
+/**
+ * A card already saved on this device, for the same phone number. The device is the proof: anyone can type a
+ * phone number, so a number alone never reaches somebody's card.
+ */
+export async function cardOnDevice(env: Env, deviceToken: string | undefined, phone?: string): Promise<stripe.SavedCard | null> {
+  if (!deviceToken || !stripe.stripeOn(env)) return null;
+  const t = await ticketByToken(env.DB, deviceToken);
+  if (!t?.card_id || !t.card_customer || t.card_state !== "saved" || (phone && t.phone !== phone)) return null;
+  return { id: t.card_id, customer: t.card_customer, label: t.card_label };
+}
+
+export async function bookOneOff(env: Env, s: Settings, b: Booking, card: stripe.SavedCard | null = null): Promise<Ticket> {
   const { customer, isNew } = await findOrMakeCustomer(env.DB, b);
   const referrer = await findReferrer(env.DB, b.referral, customer, isNew);
   const waive = isNew && (await freeFeeSpots(env.DB, s)) > 0;
+  const cards = stripe.stripeOn(env);
+  // A new booking replaces one they left without a card.
+  await env.DB.prepare("UPDATE orders SET status = 'cancelled' WHERE customer_id = ? AND card_state = 'needed' AND status = 'new'").bind(customer.id).run();
   const row = await env.DB
     .prepare(`INSERT INTO orders (token, customer_id, status, pickup_date, pickup_window, address, unit, city, zip, detergent, notes, est_lb,
-      rate_cents, min_cents, fee_cents, fee_waived, referrer_id, referral_cents, email) VALUES (?,?,'new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id, token`)
+      rate_cents, min_cents, fee_cents, fee_waived, referrer_id, referral_cents, email,
+      card_state, card_id, card_customer, card_label) VALUES (?,?,'new',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id, token`)
     .bind(token(), customer.id, b.date, b.window, b.address, b.unit, b.city, b.zip, b.detergent, b.notes, b.est_lb,
-      s.rate_cents, s.min_cents, s.fee_cents, waive ? 1 : 0, referrer?.id ?? null, referrer ? s.referral_cents : 0, b.email)
+      s.rate_cents, s.min_cents, s.fee_cents, waive ? 1 : 0, referrer?.id ?? null, referrer ? s.referral_cents : 0, b.email,
+      !cards ? "" : card ? "saved" : "needed", card?.id ?? null, card?.customer ?? null, card?.label ?? "")
     .first<{ id: number; token: string }>();
-  await logEvent(env.DB, row!.id, "customer", "Booked online").run();
+  await logEvent(env.DB, row!.id, "customer", cards ? "Booked online and agreed to be charged after weighing" : "Booked online").run();
   return (await ticketById(env.DB, row!.id))!;
+}
+
+/** Tells the owner and the customer about a finished booking. */
+export async function announce(env: Env, t: Ticket) {
+  await Promise.all([
+    alertOwner(env, `New pickup: ${t.name}, ${shortDate(t.pickup_date)}`, [
+      `${t.name}, ${showPhone(t.phone)}, asked for a one-off pickup.`,
+      `${longDate(t.pickup_date)}, ${windowName(t.pickup_window).toLowerCase()}, ${fullAddress(t)}.`,
+      ...(t.card_label ? [`Card on file: ${t.card_label}. It's charged when the weight goes in.`] : []),
+      ...(t.notes ? [`Notes: ${t.notes}`] : []),
+    ]),
+    tellTicket(env, t.id, "booked"),
+  ]);
+}
+
+/** The Stripe page where the customer saves a card for this order. */
+export async function cardPage(env: Env, t: Ticket): Promise<string> {
+  if (t.card_state !== "needed" || t.status !== "new") return `/t/${t.token}`;
+  if (!stripe.stripeOn(env)) throw new Problem("Cards aren't available right now. Get in touch and we'll finish your booking.");
+  if (t.card_session_id) {
+    const s = await stripe.getSession(env, t.card_session_id);
+    if (s.status === "open" && s.url) return s.url;
+    if (s.status === "complete") return `/t/${t.token}`;
+  }
+  const s = await stripe.createCardPage(env, t);
+  await env.DB.prepare("UPDATE orders SET card_session_id = ? WHERE id = ?").bind(s.id, t.id).run();
+  return s.url!;
+}
+
+/** Finishes the booking once the card is saved. True the one time it happens. */
+export async function checkCard(env: Env, t: Ticket): Promise<boolean> {
+  if (t.card_state !== "needed" || t.status !== "new" || !t.card_session_id || !stripe.stripeOn(env)) return false;
+  const card = await stripe.cardFrom(env, t.card_session_id);
+  if (!card) return false;
+  const done = await env.DB
+    .prepare("UPDATE orders SET card_state = 'saved', card_id = ?, card_customer = ?, card_label = ? WHERE id = ? AND card_state = 'needed' AND status = 'new'")
+    .bind(card.id, card.customer, card.label, t.id)
+    .run();
+  if (!done.meta.changes) return false;
+  await logEvent(env.DB, t.id, "customer", `Saved a card, ${card.label}`).run();
+  await announce(env, (await ticketById(env.DB, t.id))!);
+  return true;
+}
+
+/** The dispatcher takes the order without a card, for someone paying another way. */
+export async function withoutCard(env: Env, t: Ticket, who: string) {
+  const done = await env.DB.prepare("UPDATE orders SET card_state = '' WHERE id = ? AND card_state = 'needed'").bind(t.id).run();
+  if (!done.meta.changes) return;
+  if (t.card_session_id && stripe.stripeOn(env)) await stripe.expireSession(env, t.card_session_id).catch(() => undefined);
+  await logEvent(env.DB, t.id, who, "Accepted without a card").run();
 }
 
 export async function bookPlan(env: Env, s: Settings, plan: Plan, b: Booking): Promise<{ sub: Subscription; customer: Customer }> {
@@ -314,7 +382,11 @@ export async function moveTo(env: Env, t: Ticket, status: keyof typeof STEPS, wh
   if (t.status === status) return; // double tap
   if (!step.from.includes(t.status)) throw new Problem(`Ticket ${ticketNo(t.id)} has already moved on. Refresh to see where it is.`);
   if (status === "ready" && t.weight_lb === null) throw new Problem("Enter the weight first, so the customer gets a total.");
-  if (status === "cancelled") await closeCheckout(env, t);
+  if (status === "confirmed" && t.card_state === "needed") throw new Problem(`${t.name} hasn't added a card yet. Text them the link, or accept it without a card.`);
+  if (status === "cancelled") {
+    if (t.charging || (t.pay_status === "paid" && t.pay_method === "card")) throw new Problem("Their card was already charged for this ticket. Refund it in Stripe before cancelling.");
+    await closeCheckout(env, t);
+  }
   await env.DB.batch([
     env.DB.prepare(`UPDATE orders SET status = ?${step.stamp ? `, ${step.stamp} = datetime('now')` : ""} WHERE id = ? AND status = ?`).bind(status, t.id, t.status),
     logEvent(env.DB, t.id, who, step.say),
@@ -332,22 +404,128 @@ export async function stepBack(env: Env, t: Ticket, who: string) {
   ]);
 }
 
-/** Records the real weight and works out the final total. Can be corrected until the ticket is paid. */
-export async function weigh(env: Env, t: Ticket, lb: number, adjust: number, note: string, who: string) {
+/** A weigh-in, priced but not saved. The screens show this before anyone taps the button that charges. */
+export interface Priced {
+  lb: number; total: number; lines: Line[]; adjust: number; note: string; credit: number; available: number; onStripePlan: boolean;
+  /** Going back to the card, when a paid ticket is corrected. */
+  refund: number;
+}
+const paidByCard = (t: Order) => t.pay_status === "paid" && t.pay_method === "card" && Boolean(t.stripe_payment_id);
+
+export async function priceWeight(env: Env, t: Ticket, lb: number, adjust: number, note: string): Promise<Priced> {
   if (!(lb > 0 && lb <= 500)) throw new Problem("Enter a weight between 0.1 and 500 pounds.");
   if (!["picked_up", "ready", "delivered"].includes(t.status)) throw new Problem("Mark it picked up before entering a weight.");
+  if (t.charging) throw new Problem("Their card is being charged right now. Give it a few minutes, then refresh.");
   const onStripePlan = Boolean(t.plan_status === "active" && t.stripe_subscription_id && t.stripe_customer_id);
-  if (t.pay_status === "paid" && t.pay_method !== "plan" && t.total_cents) throw new Problem("This ticket is already paid, so the weight is locked.");
+  if (t.pay_status === "paid" && t.pay_method !== "plan" && t.total_cents && !paidByCard(t)) throw new Problem("This ticket is already paid, so the weight is locked.");
   if (!onStripePlan && t.stripe_invoice_item_id) throw new Problem("The extra pounds were already billed, so the weight is locked.");
-
-  await closeCheckout(env, t);
-
   const customer = (await customerById(env.DB, t.customer_id))!;
   const available = customer.credit_cents + t.credit_cents; // give back what an earlier weigh-in used
   const fresh = { ...t, credit_cents: 0, adjust_cents: onStripePlan ? 0 : adjust, adjust_note: note };
   const before = bill(fresh, lb).total;
   const credit = onStripePlan ? 0 : Math.min(available, before);
   const total = before - credit;
+  if (paidByCard(t) && total > t.total_cents!) throw new Problem(`They already paid ${money(t.total_cents!)}, and this comes to ${money(total)}. A paid total can only go down.`);
+  return {
+    lb, total, adjust: fresh.adjust_cents, note, credit, available, onStripePlan, refund: paidByCard(t) ? t.total_cents! - total : 0,
+    lines: bill({ ...fresh, credit_cents: credit }, lb, t.plan_name ?? undefined).lines,
+  };
+}
+
+/** More than double what the customer expected. Likely a typo, so a driver can't charge it. */
+export const tooHeavy = (t: Ticket, lb: number) => lb > Math.max(40, 2 * (t.subscription_id ? t.included_lb : t.est_lb ?? 30));
+
+/** Saves the weight and total, then charges the card on file. Returns what happened, for whoever typed it. */
+export async function weighAndCharge(env: Env, t: Ticket, w: Priced, who: string): Promise<string> {
+  if (w.refund > 0) {
+    await refundDown(env, t, w, who);
+    return `${pounds(w.lb)} saved and ${money(w.refund)} refunded to their card.`;
+  }
+  if (paidByCard(t)) {
+    await env.DB.prepare("UPDATE orders SET weight_lb = ? WHERE id = ?").bind(w.lb, t.id).run();
+    return `${pounds(w.lb)} saved. The total didn't change.`;
+  }
+  await weigh(env, t, w, who);
+  if (w.onStripePlan) return w.total ? `${pounds(w.lb)} saved. ${money(w.total)} goes on their next bill.` : `${pounds(w.lb)} saved. It's covered by their plan.`;
+  if (!w.total) return `${pounds(w.lb)} saved. There's nothing to pay.`;
+  if (t.card_state === "saved" || t.card_state === "failed") {
+    const result = await chargeSaved(env, t.id, who);
+    if (result !== "none") return `${pounds(w.lb)} saved. ${CHARGE_SAYS[result](w.total)}`;
+  }
+  const corrected = (t.status === "ready" || t.status === "delivered") && t.total_cents !== w.total;
+  const told = corrected ? ((await tellTicket(env, t.id, "total")) ? " We emailed them the new total." : " Text them the new total.") : "";
+  return `${pounds(w.lb)} saved, ${money(w.total)}.${told}`;
+}
+
+const CHARGE_SAYS = {
+  paid: (cents: number) => `Their card was charged ${money(cents)}.`,
+  declined: (cents: number) => `Their card was declined for ${money(cents)}, so we've asked them for another one.`,
+  waiting: (cents: number) => `The ${money(cents)} charge is still going through. It finishes by itself in a few minutes.`,
+};
+
+/** Charges the saved card for the total on the ticket. Safe to repeat: one attempt can only ever charge once. */
+export async function chargeSaved(env: Env, id: number, who: string): Promise<"paid" | "declined" | "waiting" | "none"> {
+  let t = (await ticketById(env.DB, id))!;
+  if (!stripe.stripeOn(env) || !t.card_id || !t.card_customer || t.pay_status === "paid" || !t.total_cents) return "none";
+  const unheard = t.charging > 0; // an earlier try that never got its answer
+  if (!unheard) {
+    await closeCheckout(env, t);
+    const claim = await env.DB
+      .prepare("UPDATE orders SET charging = total_cents WHERE id = ? AND charging = 0 AND pay_status = 'unpaid' AND total_cents = ? AND charge_tries = ?")
+      .bind(id, t.total_cents, t.charge_tries)
+      .run();
+    if (!claim.meta.changes) return "waiting";
+    t = (await ticketById(env.DB, id))!;
+  }
+  const cents = t.charging;
+  try {
+    const p = (unheard && (await stripe.findCharge(env, t.card_customer!, t.token, t.charge_tries))) || (await stripe.chargeCard(env, {
+      customer: t.card_customer!, card: t.card_id!, cents, token: t.token, attempt: t.charge_tries,
+      description: `Laundry, ticket ${ticketNo(t.id)}, ${pounds(t.weight_lb ?? 0)}`,
+    }, `charge-${t.token}-${t.charge_tries}`));
+    if (p.status === "requires_payment_method" || p.status === "canceled") throw new stripe.StripeError("The card was declined.", "card_declined", 402);
+    if (p.status !== "succeeded") return "waiting";
+    await markPaid(env, t, "card", who, p.id);
+    return "paid";
+  } catch (e) {
+    if (!(e instanceof stripe.StripeError && e.refused)) {
+      console.error("charge not settled yet", id, e);
+      return "waiting"; // housekeeping asks again with the same key
+    }
+    const done = await env.DB
+      .prepare("UPDATE orders SET charging = 0, charge_tries = charge_tries + 1, card_state = 'failed' WHERE id = ? AND pay_status = 'unpaid' AND charge_tries = ?")
+      .bind(id, t.charge_tries)
+      .run();
+    if (!done.meta.changes) return "declined"; // another request already dealt with it
+    await logEvent(env.DB, id, who, `Card declined for ${money(cents)}`).run();
+    const told = await tellTicket(env, id, "declined");
+    await alertOwner(env, `Card declined: ${t.name}, ${money(cents)}`, [
+      `${t.card_label} was declined for ticket ${ticketNo(t.id)}, ${t.name}, ${showPhone(t.phone)}.`,
+      told ? "We emailed them a link to pay with another card." : "They have no email with us, so text them the pay link from the board.",
+      `Stripe said: ${e.message}`,
+    ]);
+    return "declined";
+  }
+}
+
+/** The weight was typed too high. Puts the total right and sends the difference back to the card. */
+async function refundDown(env: Env, t: Ticket, w: Priced, who: string) {
+  await stripe.refund(env, t.stripe_payment_id!, w.refund, `refund-${t.token}-${w.total}`);
+  const done = await env.DB
+    .prepare("UPDATE orders SET weight_lb = ?, adjust_cents = ?, adjust_note = ?, credit_cents = ?, total_cents = ?, refunded_cents = refunded_cents + ? WHERE id = ? AND total_cents = ?")
+    .bind(w.lb, w.adjust, w.note, w.credit, w.total, w.refund, t.id, t.total_cents)
+    .run();
+  if (!done.meta.changes) return; // a second tap
+  await env.DB.batch([
+    env.DB.prepare("UPDATE customers SET credit_cents = ? WHERE id = ?").bind(w.available - w.credit, t.customer_id),
+    logEvent(env.DB, t.id, who, `Corrected to ${pounds(w.lb)}, refunded ${money(w.refund)}`),
+  ]);
+  await tellTicket(env, t.id, "refunded");
+}
+
+/** Records the real weight and works out the final total. Can be corrected until the ticket is paid. */
+async function weigh(env: Env, t: Ticket, { lb, total, adjust, note, credit, available, onStripePlan }: Priced, who: string) {
+  await closeCheckout(env, t);
 
   let invoiceItem: string | null = null;
   if (onStripePlan) {
@@ -369,7 +547,7 @@ export async function weigh(env: Env, t: Ticket, lb: number, adjust: number, not
     env.DB
       .prepare(`UPDATE orders SET weight_lb = ?, adjust_cents = ?, adjust_note = ?, credit_cents = ?, total_cents = ?, stripe_invoice_item_id = ?, stripe_session_id = NULL,
         pay_status = ?, pay_method = ?, paid_at = ${settled ? "datetime('now')" : "NULL"} WHERE id = ?`)
-      .bind(lb, fresh.adjust_cents, note, credit, total, invoiceItem, settled ? "paid" : "unpaid", settled ? (onStripePlan ? "plan" : "credit") : null, t.id),
+      .bind(lb, adjust, note, credit, total, invoiceItem, settled ? "paid" : "unpaid", settled ? (onStripePlan ? "plan" : "credit") : null, t.id),
     logEvent(env.DB, t.id, who, `Weighed ${pounds(lb)}, total ${money(total)}`),
   ]);
 }
@@ -392,11 +570,11 @@ async function giveCredit(env: Env, customerId: number, cents: number, once: str
   await env.DB.prepare("UPDATE customers SET credit_cents = credit_cents + ? WHERE id = ?").bind(cents, customerId).run();
 }
 
-export async function markPaid(env: Env, t: Ticket, method: string, who: string): Promise<boolean> {
+export async function markPaid(env: Env, t: Ticket, method: string, who: string, payment: string | null = null): Promise<boolean> {
   if (t.total_cents === null) throw new Problem("Weigh the laundry first, so there is a total to pay.");
   const done = await env.DB
-    .prepare("UPDATE orders SET pay_status = 'paid', pay_method = ?, paid_at = datetime('now') WHERE id = ? AND pay_status = 'unpaid'")
-    .bind(method, t.id)
+    .prepare("UPDATE orders SET pay_status = 'paid', pay_method = ?, stripe_payment_id = ?, charging = 0, paid_at = datetime('now') WHERE id = ? AND pay_status = 'unpaid'")
+    .bind(method, payment, t.id)
     .run();
   if (!done.meta.changes) return false;
   await logEvent(env.DB, t.id, who, `Paid ${money(t.total_cents)} by ${method}`).run();
@@ -412,7 +590,7 @@ export async function markPaid(env: Env, t: Ticket, method: string, who: string)
 export async function checkPayment(env: Env, t: Ticket): Promise<boolean> {
   if (t.pay_status === "paid" || !t.stripe_session_id || !stripe.stripeOn(env)) return false;
   const s = await stripe.getSession(env, t.stripe_session_id);
-  return s.payment_status === "paid" ? markPaid(env, t, "card", "customer") : false;
+  return s.payment_status === "paid" ? markPaid(env, t, "card", "customer", s.payment_intent) : false;
 }
 
 /** Shuts an open Stripe page so nobody pays an old total, or pays twice. If they already paid, that is recorded and the change stops. */
@@ -428,13 +606,14 @@ async function closeCheckout(env: Env, t: Ticket) {
     }
   }
   if (s.payment_status === "paid") {
-    await markPaid(env, t, "card", "customer");
+    await markPaid(env, t, "card", "customer", s.payment_intent);
     throw new Problem(`${t.name} has just paid this ticket by card, so nothing was changed.`);
   }
 }
 
 /** The dispatcher took the money another way. */
 export async function paidByHand(env: Env, t: Ticket, method: string, who: string) {
+  if (t.charging) throw new Problem("Their card is being charged right now. Give it a few minutes, then refresh.");
   await closeCheckout(env, t);
   await markPaid(env, t, method, who);
 }
@@ -443,16 +622,17 @@ export async function paidByHand(env: Env, t: Ticket, method: string, who: strin
 export async function paymentPage(env: Env, t: Ticket): Promise<string> {
   if (!stripe.stripeOn(env)) throw new Problem("Card payments aren't available yet. We'll text you how to pay.");
   if (t.pay_status === "paid" || !t.total_cents) throw new Problem("There is nothing to pay on this ticket.");
+  if (t.charging || t.card_state === "saved") throw new Problem("We're already charging the card you saved. Check back in a few minutes.");
   if (t.stripe_session_id) {
     const s = await stripe.getSession(env, t.stripe_session_id);
     if (s.payment_status === "paid") {
-      await markPaid(env, t, "card", "customer");
+      await markPaid(env, t, "card", "customer", s.payment_intent);
       return `/t/${t.token}`;
     }
     if (s.status === "open" && s.url && s.amount_total === t.total_cents) return s.url;
   }
   const s = await stripe.createPayment(env, {
-    token: t.token, number: ticketNo(t.id), cents: t.total_cents, email: t.email, customer: t.stripe_customer_id,
+    token: t.token, number: ticketNo(t.id), cents: t.total_cents, email: t.email,
     description: `${pounds(t.weight_lb ?? 0)} washed and folded, pickup and delivery`,
   });
   await env.DB.prepare("UPDATE orders SET stripe_session_id = ? WHERE id = ?").bind(s.id, t.id).run();
@@ -491,7 +671,6 @@ export async function checkPlanPayment(env: Env, sub: Subscription): Promise<boo
   return started;
 }
 
-/** Every ten minutes: finish payments where the customer closed the page, and keep weekly pickups coming. */
 /** The day before a pickup, between 9 and 7, reminds customers who haven't just been told about it. */
 async function remind(env: Env) {
   const hour = hourNow();
@@ -505,6 +684,7 @@ async function remind(env: Env) {
   for (const o of results) await tellTicket(env, o.id, "reminder");
 }
 
+/** Every ten minutes: finish anything left halfway, send reminders, and keep weekly pickups coming. */
 export async function housekeeping(env: Env, hourly: boolean) {
   await fillPlans(env);
   await remind(env);
@@ -512,6 +692,8 @@ export async function housekeeping(env: Env, hourly: boolean) {
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')"),
     env.DB.prepare("DELETE FROM staff_links WHERE expires_at < datetime('now')"),
   ]);
+  // Bookings that never got a card
+  await env.DB.prepare("UPDATE orders SET status = 'cancelled' WHERE status = 'new' AND card_state = 'needed' AND (created_at < datetime('now','-2 days') OR pickup_date < ?)").bind(today()).run();
   if (!stripe.stripeOn(env)) return;
   const quietly = async (what: string, job: () => Promise<unknown>) => {
     try { await job(); } catch (e) { console.error(what, e); }
@@ -522,6 +704,12 @@ export async function housekeeping(env: Env, hourly: boolean) {
   for (const s of waiting.results) await quietly("plan check", () => checkPlanPayment(env, s));
   for (const t of await tickets(env.DB, "WHERE o.pay_status = 'unpaid' AND o.stripe_session_id IS NOT NULL AND o.status NOT IN ('cancelled','skipped') LIMIT 20")) {
     await quietly("payment check", () => checkPayment(env, t));
+  }
+  for (const t of await tickets(env.DB, "WHERE o.card_state = 'needed' AND o.status = 'new' AND o.card_session_id IS NOT NULL ORDER BY o.id DESC LIMIT 20")) {
+    await quietly("card check", () => checkCard(env, t));
+  }
+  for (const t of await tickets(env.DB, "WHERE o.pay_status = 'unpaid' AND o.total_cents > 0 AND (o.charging > 0 OR o.card_state = 'saved') AND o.status IN ('picked_up','ready','delivered') LIMIT 20")) {
+    await quietly("card charge", () => chargeSaved(env, t.id, "system"));
   }
   if (!hourly) return;
   const live = await env.DB.prepare("SELECT * FROM subscriptions WHERE status IN ('active','ending') AND stripe_subscription_id IS NOT NULL LIMIT 40").all<Subscription>();

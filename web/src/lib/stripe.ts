@@ -26,9 +26,15 @@ function encode(params: Params, prefix = "", out = new URLSearchParams()): URLSe
 
 export class StripeError extends Error {
   code: string;
-  constructor(message: string, code: string) {
+  status: number;
+  constructor(message: string, code: string, status: number) {
     super(message);
     this.code = code;
+    this.status = status;
+  }
+  /** Stripe gave a clear no. Anything else (timeouts, busy, their outage) might still have gone through. */
+  get refused() {
+    return this.status >= 400 && this.status < 500 && this.status !== 409 && this.status !== 429;
   }
 }
 
@@ -46,7 +52,7 @@ async function call<T>(env: Env, method: "GET" | "POST" | "DELETE", path: string
     body: method === "POST" ? body : undefined,
   });
   const data = (await res.json()) as T & { error?: { message?: string; code?: string } };
-  if (!res.ok) throw new StripeError(data.error?.message ?? `Stripe returned ${res.status}`, data.error?.code ?? String(res.status));
+  if (!res.ok) throw new StripeError(data.error?.message ?? `Stripe returned ${res.status}`, data.error?.code ?? String(res.status), res.status);
   return data;
 }
 
@@ -58,6 +64,7 @@ export interface CheckoutSession {
   amount_total: number;
   customer: string | null;
   subscription: string | null;
+  payment_intent: string | null;
 }
 interface StripeSubscription {
   id: string;
@@ -69,7 +76,7 @@ interface StripeSubscription {
 export const expireSession = (env: Env, id: string) => call<CheckoutSession>(env, "POST", `checkout/sessions/${id}/expire`);
 export const getSession = (env: Env, id: string) => call<CheckoutSession>(env, "GET", `checkout/sessions/${id}`);
 
-export function createPayment(env: Env, o: { token: string; number: number; cents: number; description: string; email: string; customer: string | null }) {
+export function createPayment(env: Env, o: { token: string; number: number; cents: number; description: string; email: string }) {
   return call<CheckoutSession>(env, "POST", "checkout/sessions", {
     mode: "payment",
     ...CARDS_ONLY,
@@ -83,13 +90,58 @@ export function createPayment(env: Env, o: { token: string; number: number; cent
         },
       },
     ],
-    ...(o.customer ? { customer: o.customer } : o.email ? { customer_email: o.email } : {}),
+    ...(o.email ? { customer_email: o.email } : {}),
     client_reference_id: o.token,
     metadata: { order: o.token },
     success_url: `${env.SITE_URL}/t/${o.token}`,
     cancel_url: `${env.SITE_URL}/t/${o.token}`,
   });
 }
+
+/** Stripe's page for saving a card without charging it. */
+export const createCardPage = (env: Env, o: { token: string; email: string }) =>
+  call<CheckoutSession>(env, "POST", "checkout/sessions", {
+    mode: "setup",
+    ...CARDS_ONLY,
+    customer_creation: "always",
+    ...(o.email ? { customer_email: o.email } : {}),
+    client_reference_id: o.token,
+    metadata: { order: o.token },
+    setup_intent_data: { metadata: { order: o.token } },
+    custom_text: { submit: { message: "Nothing is charged now. We charge this card once, after we weigh your laundry, at the prices shown when you booked." } },
+    success_url: `${env.SITE_URL}/t/${o.token}`,
+    cancel_url: `${env.SITE_URL}/t/${o.token}`,
+  });
+
+export interface SavedCard { id: string; customer: string; label: string }
+
+/** The card from a finished card page, or null while they haven't added one. */
+export async function cardFrom(env: Env, session: string): Promise<SavedCard | null> {
+  const s = await call<CheckoutSession & { setup_intent: { payment_method: { id: string; card?: { brand: string; last4: string } } | null } | null }>(
+    env, "GET", `checkout/sessions/${session}`, { expand: ["setup_intent.payment_method"] });
+  const m = s.setup_intent?.payment_method;
+  if (s.status !== "complete" || !s.customer || !m) return null;
+  const brand = m.card?.brand ?? "card";
+  const name = { amex: "American Express", mastercard: "Mastercard", diners: "Diners Club", jcb: "JCB", unionpay: "UnionPay" }[brand] ?? brand[0]!.toUpperCase() + brand.slice(1);
+  return { id: m.id, customer: s.customer, label: `${name} ending ${m.card?.last4 ?? ""}`.trim() };
+}
+
+/** Charges a saved card while the customer isn't there. The same `once` never charges twice. */
+export interface Payment { id: string; status: string; metadata: Record<string, string> }
+export const chargeCard = (env: Env, o: { customer: string; card: string; cents: number; token: string; attempt: number; description: string }, once: string) =>
+  call<Payment>(env, "POST", "payment_intents", {
+    amount: o.cents, currency: "usd", customer: o.customer, payment_method: o.card, payment_method_types: ["card"],
+    off_session: true, confirm: true, error_on_requires_action: true, description: o.description, metadata: { order: o.token, attempt: o.attempt },
+  }, once);
+
+/** What became of an earlier attempt we never heard back about. */
+export async function findCharge(env: Env, customer: string, token: string, attempt: number): Promise<Payment | null> {
+  const { data } = await call<{ data: Payment[] }>(env, "GET", "payment_intents", { customer, limit: 50 });
+  return data.find((p) => p.metadata.order === token && p.metadata.attempt === String(attempt)) ?? null;
+}
+
+export const refund = (env: Env, payment: string, cents: number, once: string) =>
+  call<{ id: string }>(env, "POST", "refunds", { payment_intent: payment, amount: cents }, once);
 
 export async function createPlanCheckout(
   env: Env,

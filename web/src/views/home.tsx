@@ -217,7 +217,9 @@ export const Home = (p: { site: SiteInfo; nextDay: string | null; freeSpots: num
             <div>
               <dt>When do I pay?</dt>
               <dd>
-                One-off washes are paid after we weigh them. {p.cards ? "We send you the total and you pay by card from your ticket page." : "We send you the total and how to pay."}{" "}
+                {p.cards
+                  ? "You add a card when you book, and nothing is charged then. We charge it after we weigh your laundry and email you the receipt."
+                  : "One-off washes are paid after we weigh them. We send you the total and how to pay."}{" "}
                 {p.cards ? "Weekly plans are charged to your card once a week." : "For weekly plans, we set up payment with you by text."}
               </dd>
             </div>

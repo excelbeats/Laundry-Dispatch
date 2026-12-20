@@ -301,3 +301,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition-duration: 0.01ms !important; animation: none !important; }
 }
+.book .agree label { margin: 0 0 0.5rem; }
+#card-box { margin-bottom: 1.25rem; }
+#card-box .pills { margin-bottom: 1rem; }

@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import { csrf } from "hono/csrf";
+import { getCookie, setCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import type { App, Env, Staff } from "./env.ts";
@@ -12,6 +13,7 @@ import { alertOwner, sendMail } from "./lib/email.ts";
 import type { TicketNews } from "./lib/letters.ts";
 import { checkPassword, cleanPhone, hashPassword, sha256, showPhone, token } from "./lib/ids.ts";
 import { bookedCounts, getSettings, openDays, saveSettings, type Settings } from "./lib/settings.ts";
+import { money } from "../public/js/pricing.js";
 import * as store from "./lib/store.ts";
 import { Problem, ticketNo, type Driver, type Order, type Subscription } from "./lib/store.ts";
 import { stripeOn } from "./lib/stripe.ts";
@@ -67,8 +69,8 @@ app.get("/", async (c) => {
   return c.html(doc(<Home site={site} nextDay={nextDay} freeSpots={freeSpots} cards={stripeOn(c.env)} />));
 });
 
-app.get("/terms", async (c) => c.html(doc(<Terms site={await siteInfo(c)} />)));
-app.get("/privacy", async (c) => c.html(doc(<Privacy site={await siteInfo(c)} />)));
+app.get("/terms", async (c) => c.html(doc(<Terms site={await siteInfo(c)} cards={stripeOn(c.env)} />)));
+app.get("/privacy", async (c) => c.html(doc(<Privacy site={await siteInfo(c)} cards={stripeOn(c.env)} />)));
 
 app.get("/robots.txt", (c) => c.text(`User-agent: *\nDisallow: /dispatch\nDisallow: /run/\n\nSitemap: ${c.env.SITE_URL}/sitemap.xml\n`));
 app.get("/sitemap.xml", (c) => {
@@ -78,10 +80,13 @@ app.get("/sitemap.xml", (c) => {
 
 // ---------- booking ----------
 
+/** The last booking made on this device, so its saved card can be used again. */
+const DEVICE = "last_booking";
+
 async function bookPage(c: C, values: FormValues, errors: Record<string, string> = {}, status: 200 | 400 | 429 = 200) {
   const site = await siteInfo(c);
-  const [days, freeSpots] = await Promise.all([allDays(c, site.settings), store.freeFeeSpots(c.env.DB, site.settings)]);
-  return c.html(doc(<Book site={site} values={values} errors={errors} days={days} freeSpots={freeSpots} cards={stripeOn(c.env)} />), status);
+  const [days, freeSpots, saved] = await Promise.all([allDays(c, site.settings), store.freeFeeSpots(c.env.DB, site.settings), store.cardOnDevice(c.env, getCookie(c, DEVICE))]);
+  return c.html(doc(<Book site={site} values={values} errors={errors} days={days} freeSpots={freeSpots} cards={stripeOn(c.env)} savedCard={saved?.label ?? ""} />), status);
 }
 
 app.get("/book", (c) => {
@@ -92,7 +97,7 @@ app.get("/book", (c) => {
 app.post("/book", async (c) => {
   const f = await form(c);
   if (text(f, "company")) return c.redirect("/"); // only bots fill the hidden field
-  const keys = ["plan", "est_lb", "address", "unit", "zip", "date", "window", "detergent", "notes", "name", "phone", "email", "referral"];
+  const keys = ["plan", "est_lb", "address", "unit", "zip", "date", "window", "detergent", "notes", "name", "phone", "email", "referral", "agree", "card"];
   const v = Object.fromEntries(keys.map((k) => [k, text(f, k, k === "notes" ? 500 : 120)])) as FormValues;
   if (!(await c.env.LIMIT_BOOK.limit({ key: ip(c) })).success) return bookPage(c, v, { form: "That's a lot of bookings in a minute. Wait a moment and try again." }, 429);
 
@@ -106,7 +111,8 @@ app.post("/book", async (c) => {
   if (!/\d/.test(v.address ?? "") || (v.address ?? "").length < 5) errors.address = "Enter your street address, with the house number.";
   if (!city) errors.zip = /^\d{5}$/.test(v.zip ?? "") ? "We only serve Whittier and La Habra right now." : "Enter your 5-digit ZIP code.";
   if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) errors.email = "Check your email address.";
-  if (plan && !v.email && stripeOn(c.env)) errors.email = "Enter your email, so we can send your weekly receipts.";
+  if (!v.email && stripeOn(c.env)) errors.email = plan ? "Enter your email, so we can send your weekly receipts." : "Enter your email, so we can send your receipt.";
+  if (!plan && stripeOn(c.env) && v.agree !== "yes") errors.agree = "Tick this box so we can charge your card after we weigh your laundry.";
   if (city) {
     const open = openDays(s, city, await bookedCounts(c.env.DB)).filter((d) => !plan || d <= addDays(today(), 6));
     if (!v.date) errors.date = "Pick a day.";
@@ -131,13 +137,15 @@ app.post("/book", async (c) => {
       c.executionCtx.waitUntil(tellPlan(c.env, sub.id, "requested"));
       return c.redirect(`/plan/${sub.token}`, 303);
     }
-    const t = await store.bookOneOff(c.env, s, booking);
-    c.executionCtx.waitUntil(alertOwner(c.env, `New pickup: ${t.name}, ${shortDate(t.pickup_date)}`, [
-      `Ticket ${ticketNo(t.id)}. ${t.name}, ${showPhone(t.phone)}.`,
-      `${longDate(t.pickup_date)}, ${windowName(t.pickup_window).toLowerCase()}, ${store.fullAddress(t)}.`,
-      ...(t.notes ? [`Notes: ${t.notes}`] : []),
-    ]));
-    c.executionCtx.waitUntil(tellTicket(c.env, t.id, "booked"));
+    const device = v.card === "new" ? undefined : getCookie(c, DEVICE);
+    const t = await store.bookOneOff(c.env, s, booking, await store.cardOnDevice(c.env, device, booking.phone));
+    if (stripeOn(c.env)) {
+      setCookie(c, DEVICE, t.token, { httpOnly: true, sameSite: "Lax", secure: c.env.SITE_URL.startsWith("https://"), path: "/book", maxAge: 60 * 60 * 24 * 365 });
+    }
+    if (t.card_state === "needed") {
+      return c.redirect(await store.cardPage(c.env, t).catch((e) => (console.error("card page", e), `/t/${t.token}`)), 303); // the ticket has a button to try again
+    }
+    c.executionCtx.waitUntil(store.announce(c.env, t));
     return c.redirect(`/t/${t.token}`, 303);
   } catch (e) {
     if (e instanceof Problem) return bookPage(c, v, { referral: e.message }, 400);
@@ -152,7 +160,7 @@ async function ticketPage(c: C, message?: string) {
   let t = await store.ticketByToken(c.env.DB, c.req.param("token")!);
   if (!t) return c.html(doc(<Missing site={site} />), 404);
   try {
-    if (await store.checkPayment(c.env, t)) t = (await store.ticketByToken(c.env.DB, t.token))!;
+    if ((await store.checkCard(c.env, t)) || (await store.checkPayment(c.env, t))) t = (await store.ticketByToken(c.env.DB, t.token))!;
   } catch (e) {
     console.error("payment check", e);
   }
@@ -161,12 +169,15 @@ async function ticketPage(c: C, message?: string) {
 }
 
 app.get("/t/:token", (c) => ticketPage(c));
-app.post("/t/:token/:act{pay|cancel|skip}", async (c) => {
+app.post("/t/:token/:act{card|pay|cancel|skip}", async (c) => {
   const t = await store.ticketByToken(c.env.DB, c.req.param("token"));
   if (!t) return ticketPage(c);
   try {
     const act = c.req.param("act");
-    if (act === "pay") return c.redirect(await store.paymentPage(c.env, t), 303);
+    if (act === "card" || act === "pay") {
+      if (!(await c.env.LIMIT_BOOK.limit({ key: ip(c) })).success) throw new Problem("That's a lot of tries. Wait a minute, then try again.");
+      return c.redirect(act === "card" ? await store.cardPage(c.env, t) : await store.paymentPage(c.env, t), 303);
+    }
     if (act === "cancel") {
       if (t.subscription_id) throw new Problem("Weekly pickups are skipped or cancelled from your plan page.");
       await store.moveTo(c.env, t, "cancelled", "customer");
@@ -174,6 +185,7 @@ app.post("/t/:token/:act{pay|cancel|skip}", async (c) => {
       if (t.pickup_date <= today()) throw new Problem("It's too late to skip today's pickup online. Get in touch and we'll sort it out.");
       await store.skipPickup(c.env, t, "customer");
     }
+    if (t.card_state === "needed") return c.redirect(`/t/${t.token}`, 303); // never finished, so nobody was told about it
     c.executionCtx.waitUntil(alertOwner(c.env, `${act === "cancel" ? "Cancelled" : "Skipped"}: ${t.name}, ${shortDate(t.pickup_date)}`, [
       `${t.name}, ${showPhone(t.phone)}, ${act === "cancel" ? "cancelled" : "skipped"} ticket ${ticketNo(t.id)} for ${longDate(t.pickup_date)}.`,
     ]));
@@ -370,6 +382,30 @@ desk.post("/send", (c) => act(c, "/dispatch", async () => {
   return `${driver.name} has ${done.meta.changes} more stop${done.meta.changes === 1 ? "" : "s"}. Text them the route when you're ready.`;
 }));
 
+/** Reads a weigh-in form: pounds, dollars to add or take off, and why. */
+function typedWeight(get: (k: string) => string): [number, number, string] {
+  const lb = Number(get("lb"));
+  if (!get("lb") || !Number.isFinite(lb)) throw new Problem("Enter the weight as a number, like 28.5.");
+  const adjust = get("adjust").replace(/[$\s]/g, "") || "0";
+  if (!/^[+-]?\d+(\.\d{1,2})?$/.test(adjust)) throw new Problem("Write the adjustment as a dollar amount, like 5 or -5.");
+  return [Math.round(lb * 10) / 10, Math.round(Number(adjust) * 100), get("note")];
+}
+/** A card is only charged the exact amount that was on the button. */
+function sameTotal(t: store.Ticket, w: store.Priced, shown: string) {
+  if ((t.card_id || w.refund) && shown !== String(w.total)) throw new Problem("Check the total first, then charge it.");
+}
+
+desk.get("/orders/:id{[0-9]+}/check", async (c) => {
+  try {
+    const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
+    if (!t) throw new Problem("That ticket doesn't exist.");
+    const w = await store.priceWeight(c.env, t, ...typedWeight((k) => (c.req.query(k) ?? "").trim().slice(0, 60)));
+    return c.html(doc(<ui.CheckWeight t={t} w={w} back="/dispatch" action={`/dispatch/orders/${t.id}/weigh`} />));
+  } catch (e) {
+    return c.redirect(`/dispatch?bad=${encodeURIComponent(friendly(e))}`, 303);
+  }
+});
+
 desk.post("/orders/:id{[0-9]+}/:act", (c) => act(c, "/dispatch", async () => {
   const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
   if (!t) throw new Problem("That ticket doesn't exist.");
@@ -386,15 +422,16 @@ desk.post("/orders/:id{[0-9]+}/:act", (c) => act(c, "/dispatch", async () => {
     case "back": await store.stepBack(c.env, t, who); return `${name} moved back a step.`;
     case "skip": await store.skipPickup(c.env, t, who); return `${name} is skipped this week.${await told("skipped", " Let them know.")}`;
     case "weigh": {
-      const adjust = text(f, "adjust").replace(/[$\s]/g, "") || "0";
-      if (!/^[+-]?\d+(\.\d{1,2})?$/.test(adjust)) throw new Problem("Write the adjustment as a dollar amount, like 5 or -5.");
-      const lb = Number(text(f, "lb"));
-      if (!Number.isFinite(lb)) throw new Problem("Enter the weight as a number, like 28.5.");
-      await store.weigh(c.env, t, Math.round(lb * 10) / 10, Math.round(Number(adjust) * 100), text(f, "note", 60), who);
-      const now = (await store.ticketById(c.env.DB, t.id))!;
-      const corrected = (t.status === "ready" || t.status === "delivered") && t.total_cents !== now.total_cents;
-      return `${name}: weight saved.${corrected ? await told("total", " Text them the new total.") : ""}`;
+      const w = await store.priceWeight(c.env, t, ...typedWeight((k) => text(f, k, 60)));
+      sameTotal(t, w, text(f, "cents"));
+      return `${name}: ${await store.weighAndCharge(c.env, t, w, who)}`;
     }
+    case "charge": {
+      const result = await store.chargeSaved(c.env, t.id, who);
+      if (result === "none") throw new Problem("There is nothing to charge on this ticket.");
+      return `${name}: ${result === "paid" ? `card charged ${money(t.total_cents!)}.` : result === "declined" ? "the card was declined again." : "the charge is still going through."}`;
+    }
+    case "nocard": await store.withoutCard(c.env, t, who); return `${name} is accepted without a card. Confirm the pickup when you're ready.`;
     case "paid": {
       const method = text(f, "method", 20);
       if (!["cash", "Zelle", "other"].includes(method)) throw new Problem("Pick how they paid.");
@@ -564,15 +601,54 @@ app.get("/run/:token", async (c) => {
   const site = await siteInfo(c);
   if (!driver) return c.html(doc(<Missing site={site} title="This route link has stopped working" text="Ask dispatch to text you a new one." />), 404);
   const now = today();
-  const [pickups, deliveries] = await Promise.all([
+  const [pickups, deliveries, toWeigh] = await Promise.all([
     store.tickets(c.env.DB, "WHERE o.status = 'confirmed' AND o.pickup_driver_id = ? ORDER BY o.pickup_date, o.zip, o.id", driver.id),
     store.tickets(c.env.DB, "WHERE o.status = 'ready' AND o.delivery_driver_id = ? ORDER BY o.zip, o.id", driver.id),
+    store.tickets(c.env.DB, "WHERE o.status = 'picked_up' AND o.pickup_driver_id = ? AND o.weight_lb IS NULL ORDER BY o.picked_up_at", driver.id),
   ]);
   const stops = [
     ...deliveries.map((t) => ({ ...t, leg: "delivery" as const })),
     ...pickups.filter((t) => t.pickup_date <= now).map((t) => ({ ...t, leg: "pickup" as const })),
   ].sort((a, b) => a.zip.localeCompare(b.zip));
-  return c.html(doc(<ui.RunSheet driver={driver} stops={stops} later={pickups.filter((t) => t.pickup_date > now)} flash={flash(c)} dispatchPhone={site.settings.phone} />));
+  return c.html(doc(<ui.RunSheet driver={driver} stops={stops} toWeigh={toWeigh} later={pickups.filter((t) => t.pickup_date > now)} flash={flash(c)} dispatchPhone={site.settings.phone} />));
+});
+
+/** The driver's own ticket to weigh. Anything far over what the customer expected goes to dispatch, in case it's a typo. */
+async function driverWeight(c: C, driver: Driver, get: (k: string) => string) {
+  const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
+  if (!t || t.pickup_driver_id !== driver.id || t.status !== "picked_up") throw new Problem("That bag isn't yours to weigh. Check with dispatch.");
+  if (t.weight_lb !== null) throw new Problem(`Ticket ${ticketNo(t.id)} is already weighed. Dispatch can correct it.`);
+  const [lb] = typedWeight((k) => (k === "lb" ? get(k) : ""));
+  const w = await store.priceWeight(c.env, t, lb, 0, "");
+  if (store.tooHeavy(t, lb)) {
+    c.executionCtx.waitUntil(alertOwner(c.env, `Check a weight: ticket ${ticketNo(t.id)}`, [
+      `${driver.name} entered ${lb} lb for ${t.name}, more than double what was expected. Nothing was saved or charged.`,
+      "If it's right, enter it on the board yourself.",
+    ]));
+    throw new Problem(`${lb} lb is more than double what ${t.name} expected, so nothing was charged. Check the scale. If it's right, dispatch has to enter it. We've let them know.`);
+  }
+  return { t, w };
+}
+
+app.get("/run/:token/:id{[0-9]+}/check", async (c) => {
+  const driver = await driverFor(c);
+  if (!driver) return c.redirect(`/run/${c.req.param("token")}`, 303);
+  try {
+    const { t, w } = await driverWeight(c, driver, (k) => (c.req.query(k) ?? "").trim().slice(0, 10));
+    return c.html(doc(<ui.CheckWeight t={t} w={w} back={`/run/${driver.token}`} action={`/run/${driver.token}/${t.id}/weigh`} />));
+  } catch (e) {
+    return c.redirect(`/run/${driver.token}?bad=${encodeURIComponent(friendly(e))}`, 303);
+  }
+});
+app.post("/run/:token/:id{[0-9]+}/weigh", async (c) => {
+  const driver = await driverFor(c);
+  if (!driver) return c.redirect(`/run/${c.req.param("token")}`, 303);
+  return act(c, `/run/${driver.token}`, async () => {
+    const f = await form(c);
+    const { t, w } = await driverWeight(c, driver, (k) => text(f, k, 10));
+    sameTotal(t, w, text(f, "cents"));
+    return `${t.name}: ${await store.weighAndCharge(c.env, t, w, `driver ${driver.name}`)}`;
+  });
 });
 
 app.post("/run/:token/:id{[0-9]+}/:act{picked_up|delivered}", async (c) => {

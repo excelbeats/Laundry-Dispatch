@@ -65,7 +65,8 @@ export function openDays(s: Settings, city: CityId, booked: Record<string, numbe
 
 export async function bookedCounts(db: D1Database, from = today()): Promise<Record<string, number>> {
   const { results } = await db
-    .prepare("SELECT pickup_date d, COUNT(*) n FROM orders WHERE pickup_date > ? AND status NOT IN ('cancelled','skipped') GROUP BY pickup_date")
+    .prepare(`SELECT pickup_date d, COUNT(*) n FROM orders WHERE pickup_date > ? AND status NOT IN ('cancelled','skipped')
+      AND NOT (card_state = 'needed' AND created_at < datetime('now','-1 hour')) GROUP BY pickup_date`)
     .bind(from)
     .all<{ d: string; n: number }>();
   return Object.fromEntries(results.map((r) => [r.d, r.n]));

@@ -5,7 +5,7 @@ import type { Staff } from "../env.ts";
 import { DAY_NAMES, addDays, relativeDay, shortDate, today } from "../lib/dates.ts";
 import { showPhone } from "../lib/ids.ts";
 import type { Settings } from "../lib/settings.ts";
-import { bill, cityName, fullAddress, ticketNo, type Customer, type Driver, type Subscription, type Ticket as T } from "../lib/store.ts";
+import { bill, cityName, fullAddress, ticketNo, tooHeavy, type Priced, type Customer, type Driver, type Subscription, type Ticket as T } from "../lib/store.ts";
 import { customerText, driverText, planText, smsLink } from "../lib/texts.ts";
 import { ToolPage } from "./layout.tsx";
 import { Lines, Notice } from "./ticket-parts.tsx";
@@ -113,6 +113,9 @@ const Card = ({ t, drivers, site, cards }: { t: T; drivers: Driver[]; site: stri
   const unpaid = weighed && t.pay_status === "unpaid" && t.total_cents! > 0;
   const b = weighed ? bill(t, t.weight_lb!, t.plan_name ?? undefined) : null;
   const onStripePlan = Boolean(t.stripe_subscription_id);
+  const needsCard = t.card_state === "needed";
+  const cardPaid = t.pay_status === "paid" && t.pay_method === "card" && Boolean(t.stripe_payment_id);
+  const check = Boolean(t.card_id) || cardPaid; // show the total before any money moves
   return (
     <article class="ticket card" id={`t${t.id}`}>
       <div class="ticket-head">
@@ -127,6 +130,7 @@ const Card = ({ t, drivers, site, cards }: { t: T; drivers: Driver[]; site: stri
         {t.bags ? <span>{t.bags} bag{t.bags === 1 ? "" : "s"}</span> : null}
         {t.fee_waived ? <span>First fee waived</span> : null}
         {t.referral_cents ? <span>Referral</span> : null}
+        {needsCard ? <span class="owes-t">No card yet</span> : t.card_label ? <span>{t.card_label}</span> : null}
       </p>
       {t.notes && <p class="card-notes">{t.notes}</p>}
 
@@ -137,14 +141,14 @@ const Card = ({ t, drivers, site, cards }: { t: T; drivers: Driver[]; site: stri
         <p class={`card-total ${unpaid ? "owes" : ""}`}>
           <span>{pounds(t.weight_lb!)}</span>
           <strong>{t.pay_method === "plan" ? (t.total_cents ? `${money(t.total_cents)} on next bill` : "In plan") : money(t.total_cents!)}</strong>
-          <span>{unpaid ? "Not paid" : t.pay_method === "plan" ? "" : t.total_cents ? `Paid, ${t.pay_method}` : "Nothing due"}</span>
+          <span>{unpaid ? (t.charging ? "Charging their card" : t.card_state === "failed" ? "Card declined" : "Not paid") : t.pay_method === "plan" ? "" : t.total_cents ? `Paid, ${t.pay_method}` : "Nothing due"}{t.refunded_cents ? `, ${money(t.refunded_cents)} refunded` : ""}</span>
         </p>
       )}
 
-      {(t.status === "picked_up" || (t.status === "ready" && t.pay_status === "unpaid")) && (
+      {(t.status === "picked_up" || (t.status === "ready" && (t.pay_status === "unpaid" || cardPaid))) && !t.charging && (
         <details class="weigh-box" open={t.status === "picked_up" && !weighed}>
-          <summary>{weighed ? "Change the weight" : "Enter the weight"}</summary>
-          <form method="post" action={`/dispatch/orders/${t.id}/weigh`} class="weigh-form">
+          <summary>{cardPaid ? "Correct the weight and refund" : weighed ? "Change the weight" : "Enter the weight"}</summary>
+          <form method={check ? "get" : "post"} action={`/dispatch/orders/${t.id}/${check ? "check" : "weigh"}`} class="weigh-form">
             <label>Pounds<input name="lb" inputmode="decimal" autocomplete="off" value={t.weight_lb === null ? "" : String(t.weight_lb)} required /></label>
             {!onStripePlan && (
               <>
@@ -152,20 +156,22 @@ const Card = ({ t, drivers, site, cards }: { t: T; drivers: Driver[]; site: stri
                 <label>Reason <small>The customer sees this</small><input name="note" maxlength={60} autocomplete="off" value={t.adjust_note} /></label>
               </>
             )}
-            <button class="btn btn-s">Save total</button>
+            <button class="btn btn-s">{check ? "Check the total" : "Save total"}</button>
           </form>
         </details>
       )}
 
       <div class="card-next">
-        {t.status === "new" && <Act t={t} to="confirmed">Confirm pickup</Act>}
+        {t.status === "new" && !needsCard && <Act t={t} to="confirmed">Confirm pickup</Act>}
+        {needsCard && <a class="btn btn-s" href={smsLink(t.phone, text.body)}>{text.label}</a>}
+        {unpaid && t.card_state === "failed" && !t.charging && <Act t={t} to="charge" class="btn btn-s btn-line" ask={`Charge ${money(t.total_cents!)} to ${t.card_label} again?`}>Try the card again</Act>}
         {t.status === "confirmed" && <Act t={t} to="picked_up">Picked up</Act>}
         {t.status === "picked_up" && weighed && <Act t={t} to="ready">Washed and folded</Act>}
         {t.status === "ready" && <Act t={t} to="delivered">Delivered</Act>}
         {t.status !== "new" && t.status !== "cancelled" && t.status !== "skipped" && <a class="btn btn-s btn-line" href={smsLink(t.phone, text.body)}>{text.label}</a>}
         <a class="call" href={`tel:+1${t.phone}`}>{showPhone(t.phone)}</a>
       </div>
-      {unpaid && (
+      {unpaid && !t.charging && t.card_state !== "saved" && (
         <form method="post" action={`/dispatch/orders/${t.id}/paid`} class="paid-row">
           <span>Got paid by</span>
           {["cash", "Zelle", "other"].map((m) => <button name="method" value={m} class="mini">{m[0]!.toUpperCase() + m.slice(1)}</button>)}
@@ -186,6 +192,7 @@ const Card = ({ t, drivers, site, cards }: { t: T; drivers: Driver[]; site: stri
           <a class="mini" href={`/t/${t.token}`} target="_blank">Customer's page</a>
           {t.status !== "new" && t.status !== "skipped" && <Act t={t} to="back" class="mini">Undo last step</Act>}
           {(t.status === "new" || t.status === "confirmed") && t.subscription_id && <Act t={t} to="skip" class="mini" ask={`Skip ${t.name}'s pickup on ${shortDate(t.pickup_date)}?${onStripePlan ? " The week comes off their next bill." : ""}`}>Skip this week</Act>}
+          {needsCard && <Act t={t} to="nocard" class="mini">Accept without a card</Act>}
           {(t.status === "new" || t.status === "confirmed") && !t.subscription_id && <Act t={t} to="cancelled" class="mini mini-bad" ask={`Cancel ticket ${ticketNo(t.id)} for ${t.name}?`}>Cancel pickup</Act>}
         </div>
       </details>
@@ -225,7 +232,7 @@ const Column = (p: { id: string; title: string; n: number; empty: string; childr
 
 export const Board = (p: { staff: Staff; flash: Flash; list: T[]; requests: number; drivers: Driver[]; site: string; cards: boolean; stops: Record<number, number>; pulse: string; hasOrders: boolean }) => {
   const by = (s: T["status"]) => p.list.filter((t) => t.status === s);
-  const fresh = by("new");
+  const fresh = by("new").sort((a, b) => Number(a.card_state === "needed") - Number(b.card_state === "needed"));
   const pickups = by("confirmed");
   const washing = by("picked_up");
   const ready = by("ready");
@@ -234,7 +241,7 @@ export const Board = (p: { staff: Staff; flash: Flash; list: T[]; requests: numb
   const now = today();
   const card = (t: T) => <Card t={t} drivers={p.drivers} site={p.site} cards={p.cards} />;
   return (
-    <Shell tab="board" staff={p.staff} flash={p.flash} badge={fresh.length + p.requests} pulse={p.pulse}>
+    <Shell tab="board" staff={p.staff} flash={p.flash} badge={fresh.filter((t) => t.card_state !== "needed").length + p.requests} pulse={p.pulse}>
       {p.requests > 0 && <p class="notice notice-info"><a href="/dispatch/plans">{p.requests} weekly plan request{p.requests === 1 ? "" : "s"} waiting for you</a></p>}
       {owed.length > 0 && (
         <details class="owed">
@@ -467,7 +474,7 @@ export const SettingsPage = (p: { staff: Staff; flash: Flash; s: Settings; peopl
 
 // ---------- the driver's route sheet ----------
 
-export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "delivery" })[]; later: T[]; flash: Flash; dispatchPhone: string }) => {
+export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "delivery" })[]; toWeigh: T[]; later: T[]; flash: Flash; dispatchPhone: string }) => {
   const addresses = p.stops.map(fullAddress);
   const route = addresses.length > 1
     ? `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${encodeURIComponent(addresses.at(-1)!)}&waypoints=${encodeURIComponent(addresses.slice(0, -1).slice(0, 9).join("|"))}`
@@ -478,8 +485,24 @@ export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "del
       <main class="bench run">
         {p.flash.bad && <Notice kind="bad">{p.flash.bad}</Notice>}
         {p.flash.ok && <Notice kind="good">{p.flash.ok}</Notice>}
-        <h1>{p.stops.length ? `${p.stops.length} stop${p.stops.length === 1 ? "" : "s"} today` : "No stops right now"}</h1>
-        {!p.stops.length && <p class="sub">You're clear. This page updates when dispatch gives you a stop.</p>}
+        <h1>{p.stops.length ? `${p.stops.length} stop${p.stops.length === 1 ? "" : "s"} today` : p.toWeigh.length ? `${p.toWeigh.length} to weigh` : "No stops right now"}</h1>
+        {!p.stops.length && !p.toWeigh.length && <p class="sub">You're clear. This page updates when dispatch gives you a stop.</p>}
+        {p.toWeigh.length > 0 && (
+          <section class="to-weigh" aria-label="To weigh">
+            {p.stops.length > 0 && <h2>{p.toWeigh.length} to weigh</h2>}
+            {p.toWeigh.map((t) => (
+              <article class="ticket stop" id={`w${t.id}`}>
+                <div class="ticket-head"><span class="leg leg-weigh">Weigh</span><span class="serial">No. {ticketNo(t.id)}</span></div>
+                <p class="stop-name">{t.name}</p>
+                {t.bags ? <p class="card-meta"><span>{t.bags} bag{t.bags === 1 ? "" : "s"}, weighed together</span></p> : null}
+                <form method="get" action={`/run/${p.driver.token}/${t.id}/check`} class="stop-done stop-weigh">
+                  <label>Pounds<input name="lb" inputmode="decimal" autocomplete="off" required /></label>
+                  <button class="btn btn-big">Check the total</button>
+                </form>
+              </article>
+            ))}
+          </section>
+        )}
         {route && <a class="btn btn-wide" href={route} target="_blank" rel="noopener">Open the whole route in Maps</a>}
         {p.stops.map((t) => (
           <article class="ticket stop" id={`t${t.id}`}>
@@ -510,6 +533,40 @@ export const RunSheet = (p: { driver: Driver; stops: (T & { leg: "pickup" | "del
           </details>
         )}
         {p.dispatchPhone && <p class="sub">Problem at a stop? <a href={`tel:+1${p.dispatchPhone}`}>Call dispatch</a></p>}
+      </main>
+    </ToolPage>
+  );
+};
+
+/** One look at the total before it's charged, for the dispatcher and the driver. */
+export const CheckWeight = ({ t, w, back, action }: { t: T; w: Priced; back: string; action: string }) => {
+  const expected = t.subscription_id ? t.included_lb : t.est_lb;
+  const charges = t.card_state === "saved" || t.card_state === "failed";
+  const go = w.refund ? `Save and refund ${money(w.refund)}`
+    : t.pay_status === "paid" && !w.onStripePlan ? "Save the weight"
+    : !w.total ? "Save, nothing to pay"
+    : w.onStripePlan ? `Save and add ${money(w.total)} to their next bill`
+    : charges ? `Charge ${money(w.total)}` : `Save total, ${money(w.total)}`;
+  return (
+    <ToolPage title="Check the total | Laundry Dispatch" script="/js/board.js">
+      <header class="bar bar-run"><span class="bar-logo"><img src="/logo-white.svg" width="150" height="40" alt="Laundry Dispatch" /></span></header>
+      <main class="bench run">
+        <h1>{pounds(w.lb)} for {t.name}</h1>
+        {tooHeavy(t, w.lb) && <Notice kind="bad">That's more than double what they expected{expected ? ` (${pounds(expected)})` : ""}. Check the number before you go on.</Notice>}
+        <article class="ticket stop">
+          <div class="ticket-head"><span class="ticket-title">{t.plan_name ? `${t.plan_name} plan` : "One-off wash"}</span><span class="serial">No. {ticketNo(t.id)}</span></div>
+          <Lines lines={w.lines} total={w.total} />
+          {w.refund > 0 && <p class="card-meta"><span>They paid {money(t.total_cents!)}. The difference goes back to their card.</span></p>}
+          {charges && !w.refund && w.total > 0 && t.pay_status === "unpaid" && <p class="card-meta"><span>Goes on their {t.card_label}. They get the receipt by email.</span></p>}
+          <form method="post" action={action} class="stop-done">
+            <input type="hidden" name="lb" value={String(w.lb)} />
+            <input type="hidden" name="adjust" value={String(w.adjust / 100)} />
+            <input type="hidden" name="note" value={w.note} />
+            <input type="hidden" name="cents" value={String(w.total)} />
+            <button class="btn btn-big">{go}</button>
+          </form>
+          <p class="check-back"><a href={back}>Go back and change it</a></p>
+        </article>
       </main>
     </ToolPage>
   );

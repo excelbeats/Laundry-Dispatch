@@ -13,13 +13,13 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Free to verified addresses on the account. Booking alerts and password links only.
+  // Customer updates, booking alerts and password links. Needs Workers Paid, which includes 3,000 emails a month.
   "send_email": [{ "name": "EMAIL" }],
   "ratelimits": [
     { "name": "LIMIT_LOGIN", "namespace_id": "43691", "simple": { "limit": 8, "period": 60 } },
     { "name": "LIMIT_BOOK", "namespace_id": "43692", "simple": { "limit": 6, "period": 60 } }
   ],
-  // Picks up finished Stripe checkouts and creates next week's plan pickups.
+  // Finishes Stripe payments left halfway, sends reminders and creates next week's plan pickups.
   "triggers": { "crons": ["*/10 * * * *"] },
   "vars": {
     "SITE_URL": "https://laundrydispatch.com",

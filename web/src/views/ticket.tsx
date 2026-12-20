@@ -42,18 +42,21 @@ export const TicketPage = (p: { site: SiteInfo; t: T; customer: Customer; cards:
   const b = bill(t, t.weight_lb ?? t.est_lb ?? t.included_lb, t.plan_name ?? undefined);
   const canSkip = open && t.subscription_id && t.pickup_date > today();
   const due = final && t.pay_status === "unpaid" && t.total_cents! > 0 && t.status !== "cancelled";
+  const needsCard = t.card_state === "needed" && t.status === "new";
+  const onFile = t.card_state === "saved";
   return (
     <Page site={site} bare title={`Ticket ${ticketNo(t.id)} | Laundry Dispatch`}>
       <div class="wrap narrow">
         {p.message && <Notice kind="bad">{p.message}</Notice>}
-        <h1>{HEADLINE[t.status]}</h1>
+        <h1>{needsCard ? "One step left: add your card" : HEADLINE[t.status]}</h1>
         <p class="lead-d">
-          {t.status === "new" && <>We'll {t.email ? "email or text you" : t.phone.length === 10 ? `text the number ending in ${t.phone.slice(-4)}` : "text you"} to confirm {longDate(t.pickup_date)}. Keep this page: it follows your laundry from pickup to delivery.</>}
+          {needsCard && "Your pickup isn't booked until you do. Nothing is charged today. We charge your card after we weigh your laundry."}
+          {t.status === "new" && !needsCard && <>We'll {t.email ? "email or text you" : t.phone.length === 10 ? `text the number ending in ${t.phone.slice(-4)}` : "text you"} to confirm {longDate(t.pickup_date)}. Keep this page: it follows your laundry from pickup to delivery.</>}
           {t.status === "confirmed" && <>We're coming {longDate(t.pickup_date)}. Have your bag ready by the door.</>}
-          {t.status === "picked_up" && (final ? "It's weighed, and your total is below." : "Your total will show here as soon as we weigh it.")}
+          {t.status === "picked_up" && (final ? (t.pay_status === "paid" && t.pay_method === "card" ? "It's weighed and paid." : "It's weighed, and your total is below.") : "Your total will show here as soon as we weigh it.")}
           {t.status === "ready" && "We'll text you when it's on the way."}
           {t.status === "delivered" && "Thanks for letting us do your laundry."}
-          {t.status === "cancelled" && "Nothing was charged. You can book again any time."}
+          {t.status === "cancelled" && (t.card_state === "needed" ? "No card was added, so this pickup wasn't booked. You can book again any time." : "Nothing was charged. You can book again any time.")}
           {t.status === "skipped" && "See you next week."}
         </p>
         <Ticket title={t.subscription_id ? `${t.plan_name} plan` : "One-off wash"} number={String(ticketNo(t.id))} class="ticket-big">
@@ -63,6 +66,7 @@ export const TicketPage = (p: { site: SiteInfo; t: T; customer: Customer; cards:
             <div><dt>Address</dt><dd>{fullAddress(t)}</dd></div>
             <div><dt>Detergent</dt><dd>{detergentName(t.detergent)}</dd></div>
             {t.weight_lb !== null && <div><dt>Weight</dt><dd>{pounds(t.weight_lb)}</dd></div>}
+            {t.card_label && <div><dt>Card</dt><dd>{t.card_label}</dd></div>}
             {t.notes && <div><dt>Notes</dt><dd>{t.notes}</dd></div>}
           </dl>
           {(b.lines.length > 0 || final) && t.status !== "cancelled" && t.status !== "skipped" && (
@@ -73,7 +77,13 @@ export const TicketPage = (p: { site: SiteInfo; t: T; customer: Customer; cards:
           )}
           {t.subscription_id && !b.lines.length && !final && <p class="ticket-note">Covered by your plan, up to {pounds(t.included_lb)}.</p>}
           {final && t.pay_status === "paid" && <p class="ticket-paid">{t.total_cents === 0 ? "Covered, nothing to pay" : t.pay_method === "plan" ? "Added to your next weekly bill" : "Paid, thank you"}</p>}
-          {due && (p.cards ? (
+          {t.refunded_cents > 0 && <p class="ticket-note">{money(t.refunded_cents)} was refunded to your card.</p>}
+          {needsCard && p.cards && <form method="post" action={`/t/${t.token}/card`}><button class="btn btn-wide btn-big">Add your card</button></form>}
+          {onFile && !final && t.status !== "cancelled" && <p class="ticket-note">We charge your {t.card_label} after we weigh it, then email your receipt.</p>}
+          {due && t.card_state === "failed" && <p class="ticket-note">Your {t.card_label} was declined. Please pay with another card.</p>}
+          {due && (onFile ? (
+            <p class="ticket-note">We're charging your {t.card_label}. This page updates when it's done.</p>
+          ) : p.cards ? (
             <form method="post" action={`/t/${t.token}/pay`}><button class="btn btn-wide btn-big">Pay {money(t.total_cents!)} by card</button></form>
           ) : (
             <p class="ticket-note">We'll text you how to pay.</p>

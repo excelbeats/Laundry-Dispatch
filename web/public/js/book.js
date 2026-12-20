@@ -81,11 +81,15 @@ function showTicket() {
     $("s-note").textContent = `The final total uses the real weight at ${price(rates.rate_cents)} a pound.${waive ? " The waived fee is for new customers." : ""}`;
   }
   $("lb-field").hidden = false;
-  $("submit").textContent = p ? `Request the ${p.name} plan` : "Request pickup";
-  $("email-opt").textContent = p && cards ? "For updates and your weekly receipts" : "Optional, for updates and your receipt";
+  const addsCard = cards && !p && picked("card") !== "saved";
+  if (cards) $("card-box").hidden = Boolean(p);
+  $("submit").textContent = p ? `Request the ${p.name} plan` : addsCard ? "Continue to add your card" : "Request pickup";
+  $("email-opt").textContent = !cards ? "Optional, for updates and your receipt" : p ? "For updates and your weekly receipts" : "For updates and your receipt";
   $("submit-hint").textContent = p
     ? `Nothing is charged today. We check the route, then send you ${cards ? "a link to pay and start" : "a message to set up payment"}.`
-    : "Nothing is charged today. You pay after we weigh it.";
+    : cards
+      ? `Nothing is charged today.${addsCard ? " You add your card on the next page, with Stripe." : ""}`
+      : "Nothing is charged today. You pay after we weigh it.";
 }
 
 form.addEventListener("input", (e) => {

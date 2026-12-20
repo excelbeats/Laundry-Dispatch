@@ -7,7 +7,7 @@ import { Notice, Ticket } from "./ticket-parts.tsx";
 export type FormValues = Record<string, string>;
 
 export const Book = (p: {
-  site: SiteInfo; values: FormValues; errors: Record<string, string>; days: Record<string, string[]>; freeSpots: number; cards: boolean;
+  site: SiteInfo; values: FormValues; errors: Record<string, string>; days: Record<string, string[]>; freeSpots: number; cards: boolean; savedCard: string;
 }) => {
   const s = p.site.settings;
   const v = (k: string) => p.values[k] ?? "";
@@ -30,7 +30,7 @@ export const Book = (p: {
             <div class="choices">
               <label class="choice">
                 <input type="radio" name="plan" value="one-off" checked={plan === "one-off"} />
-                <span class="choice-main"><strong>One-off wash</strong> <small>Pay after we weigh it. {price(s.min_cents)} minimum, {price(s.fee_cents)} pickup and delivery.</small></span>
+                <span class="choice-main"><strong>One-off wash</strong> <small>{p.cards ? "Charged to your card after we weigh it." : "Pay after we weigh it."} {price(s.min_cents)} minimum, {price(s.fee_cents)} pickup and delivery.</small></span>
                 <span class="choice-price">{price(s.rate_cents)}<small>a pound</small></span>
               </label>
               {s.plans.map((pl) => (
@@ -118,7 +118,7 @@ export const Book = (p: {
                 {err("phone")}
               </div>
               <div class="field span2">
-                <label for="email">Email <small id="email-opt">Optional, for updates and your receipt</small></label>
+                <label for="email">Email <small id="email-opt">{p.cards ? "For updates and your receipt" : "Optional, for updates and your receipt"}</small></label>
                 <input id="email" name="email" type="email" autocomplete="email" maxlength={120} value={v("email")} {...bad("email")} />
                 {err("email")}
               </div>
@@ -149,7 +149,24 @@ export const Book = (p: {
           <p class="fine">
             By booking you agree to our <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>. We'll text this number about your laundry.
           </p>
-          <button class="btn btn-big" id="submit" disabled={!anyDays}>Request pickup</button>
+          {p.cards && (
+            <div id="card-box">
+              {p.savedCard && (
+                <div class="pills card-pick" role="radiogroup" aria-label="Card">
+                  <label class="pill"><input type="radio" name="card" value="saved" checked={v("card") !== "new"} /><span>{p.savedCard}</span></label>
+                  <label class="pill"><input type="radio" name="card" value="new" checked={v("card") === "new"} /><span>Use another card</span></label>
+                </div>
+              )}
+              <div class="agree">
+                <label>
+                  <input type="checkbox" name="agree" value="yes" checked={v("agree") === "yes"} {...bad("agree")} />
+                  <span>Save my card and charge it once, after you weigh my laundry, for the total at these prices.</span>
+                </label>
+              </div>
+              {err("agree")}
+            </div>
+          )}
+          <button class="btn btn-big" id="submit" disabled={!anyDays}>{p.cards ? "Continue" : "Request pickup"}</button>
           <p class="field-hint" id="submit-hint">Nothing is charged today.</p>
           </div>
         </form>
