@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "laundry-dispatch",
+  "account_id": "4b32e6b15bd9afe56d61a74ce449cfcd",
+  "main": "src/index.tsx",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "public" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "laundry-dispatch",
+      "database_id": "6befcb93-2297-4498-9ac7-cdb74a0868db",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Free to verified addresses on the account. Booking alerts and password links only.
+  "send_email": [{ "name": "EMAIL" }],
+  "ratelimits": [
+    { "name": "LIMIT_LOGIN", "namespace_id": "43691", "simple": { "limit": 8, "period": 60 } },
+    { "name": "LIMIT_BOOK", "namespace_id": "43692", "simple": { "limit": 6, "period": 60 } }
+  ],
+  // Picks up finished Stripe checkouts and creates next week's plan pickups.
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "vars": {
+    "SITE_URL": "https://laundrydispatch.com",
+    "CONTACT_EMAIL": "payments@laundrydispatch.com",
+    "ALERT_EMAIL": "biz.finaltouch@gmail.com",
+    "OWNER_EMAIL": "easysitemakers@gmail.com"
+  },
+  // Secret, set with `npx wrangler secret put STRIPE_SECRET_KEY`. Until it exists
+  // the site still takes bookings and the board tracks cash and Zelle.
+  "observability": { "enabled": true },
+  "workers_dev": true,
+  "routes": [
+    { "pattern": "laundrydispatch.com/*", "zone_name": "laundrydispatch.com" },
+    { "pattern": "www.laundrydispatch.com/*", "zone_name": "laundrydispatch.com" }
+  ]
+}

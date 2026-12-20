@@ -1,0 +1,34 @@
+# Laundry Dispatch website
+
+Pickup, wash, fold and delivery for Whittier and La Habra. Customers book on the site, the dispatcher runs the day
+from `/dispatch`, and drivers open a private route link. No accounts for customers or drivers.
+
+Runs on one Cloudflare Worker with a D1 database. Pages are rendered on the server with Hono; there is no front-end build.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Local site on http://localhost:4369 with its own local database |
+| `npm run db:local` | Creates or updates the local tables |
+| `npm test` | Pricing, billing, route-day and address rules |
+| `npm run db:live` | Applies new files in `migrations/` to the live database |
+| `npm run deploy` | Type check, tests, then publish to laundrydispatch.com |
+
+For card payments locally, put a Stripe **test** key in `.dev.vars` as `STRIPE_SECRET_KEY` with `SITE_URL=http://localhost:4369`.
+The live key is set once with `npx wrangler secret put STRIPE_SECRET_KEY`. A test key is refused on the live site.
+
+## Where things are
+
+- `src/index.tsx`: every route, and the job that runs every 10 minutes
+- `src/lib/store.ts`: orders, plans, billing and payments
+- `src/lib/settings.ts`: default prices, plans and route days. The dispatcher changes them in Settings, which wins over these
+- `src/views/`: pages. `public/js/pricing.js` is shared by the site and the server, so quotes and bills always match
+
+## Good to know
+
+- There is no Stripe webhook. The site asks Stripe when a customer comes back and again every 10 minutes.
+- Prices are copied onto each ticket and plan when booked, so a price change never touches existing customers.
+- The domain reaches this Worker through two routes in `wrangler.jsonc`, in front of the old Cloudflare Pages project.
+  Don't delete the `laundry-dispatch` Pages project until the domain's DNS records point somewhere else.
+- `../expo` and `../supabase` hold the earlier app. This site doesn't use them.

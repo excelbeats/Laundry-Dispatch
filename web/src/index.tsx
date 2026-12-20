@@ -1,0 +1,567 @@
+import { Hono, type Context } from "hono";
+import { csrf } from "hono/csrf";
+import { HTTPException } from "hono/http-exception";
+import { secureHeaders } from "hono/secure-headers";
+import type { App, Env, Staff } from "./env.ts";
+import { rightAddress } from "./lib/address.ts";
+import { CITY_IDS, DETERGENTS, WINDOWS, cityForZip, windowName, type CityId } from "./lib/area.ts";
+import { currentStaff, passwordLink, signIn, signOut, staffForLink } from "./lib/auth.ts";
+import { addDays, isDate, longDate, shortDate, today } from "./lib/dates.ts";
+import { alertOwner, sendMail } from "./lib/email.ts";
+import { checkPassword, cleanPhone, hashPassword, sha256, showPhone, token } from "./lib/ids.ts";
+import { bookedCounts, getSettings, openDays, saveSettings, type Settings } from "./lib/settings.ts";
+import * as store from "./lib/store.ts";
+import { Problem, ticketNo, type Driver, type Order, type Subscription } from "./lib/store.ts";
+import { stripeOn } from "./lib/stripe.ts";
+import { Book, type FormValues } from "./views/book.tsx";
+import * as ui from "./views/dispatch.tsx";
+import { Home } from "./views/home.tsx";
+import { doc, type SiteInfo } from "./views/layout.tsx";
+import { Privacy, Terms } from "./views/legal.tsx";
+import { Missing, PlanPage, TicketPage } from "./views/ticket.tsx";
+
+type C = Context<App>;
+const app = new Hono<App>();
+
+app.use(
+  secureHeaders({
+    contentSecurityPolicy: {
+      defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", "data:"], objectSrc: ["'none'"], baseUri: ["'none'"],
+      frameAncestors: ["'none'"], formAction: ["'self'", "https://checkout.stripe.com"],
+    },
+    referrerPolicy: "same-origin",
+    xFrameOptions: "DENY",
+  }),
+);
+app.use(csrf());
+app.use(async (c, next) => {
+  const move = rightAddress(c.env.SITE_URL, c.req.url);
+  if (move) return c.redirect(move, 301);
+  await next();
+  if (!c.res.headers.has("Cache-Control")) c.header("Cache-Control", "no-store");
+});
+
+const siteInfo = async (c: C): Promise<SiteInfo> => ({ url: c.env.SITE_URL, email: c.env.CONTACT_EMAIL, settings: await getSettings(c.env.DB) });
+const text = (f: FormData | Record<string, unknown>, k: string, max = 200) => {
+  const v = f instanceof FormData ? f.get(k) : f[k];
+  return typeof v === "string" ? v.trim().slice(0, max) : "";
+};
+const form = (c: C) => c.req.formData();
+const ip = (c: C) => c.req.header("cf-connecting-ip") ?? "local";
+
+async function allDays(c: C, s: Settings): Promise<Record<CityId, string[]>> {
+  const booked = await bookedCounts(c.env.DB);
+  return Object.fromEntries(CITY_IDS.map((id) => [id, openDays(s, id, booked)])) as Record<CityId, string[]>;
+}
+
+// ---------- public pages ----------
+
+app.get("/", async (c) => {
+  const site = await siteInfo(c);
+  const [days, freeSpots] = await Promise.all([allDays(c, site.settings), store.freeFeeSpots(c.env.DB, site.settings)]);
+  const nextDay = Object.values(days).flat().sort()[0] ?? null;
+  return c.html(doc(<Home site={site} nextDay={nextDay} freeSpots={freeSpots} cards={stripeOn(c.env)} />));
+});
+
+app.get("/terms", async (c) => c.html(doc(<Terms site={await siteInfo(c)} />)));
+app.get("/privacy", async (c) => c.html(doc(<Privacy site={await siteInfo(c)} />)));
+
+app.get("/robots.txt", (c) => c.text(`User-agent: *\nDisallow: /dispatch\nDisallow: /run/\n\nSitemap: ${c.env.SITE_URL}/sitemap.xml\n`));
+app.get("/sitemap.xml", (c) => {
+  const urls = ["/", "/book", "/terms", "/privacy"].map((p) => `<url><loc>${c.env.SITE_URL}${p}</loc></url>`).join("");
+  return c.body(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`, 200, { "Content-Type": "application/xml" });
+});
+
+// ---------- booking ----------
+
+async function bookPage(c: C, values: FormValues, errors: Record<string, string> = {}, status: 200 | 400 | 429 = 200) {
+  const site = await siteInfo(c);
+  const [days, freeSpots] = await Promise.all([allDays(c, site.settings), store.freeFeeSpots(c.env.DB, site.settings)]);
+  return c.html(doc(<Book site={site} values={values} errors={errors} days={days} freeSpots={freeSpots} cards={stripeOn(c.env)} />), status);
+}
+
+app.get("/book", (c) => {
+  const q = c.req.query();
+  return bookPage(c, { plan: q.plan ?? "", est_lb: /^\d{1,3}$/.test(q.lb ?? "") ? q.lb! : "", zip: /^\d{5}$/.test(q.zip ?? "") ? q.zip! : "", referral: (q.code ?? "").slice(0, 12) });
+});
+
+app.post("/book", async (c) => {
+  const f = await form(c);
+  if (text(f, "company")) return c.redirect("/"); // only bots fill the hidden field
+  const keys = ["plan", "est_lb", "address", "unit", "zip", "date", "window", "detergent", "notes", "name", "phone", "email", "referral"];
+  const v = Object.fromEntries(keys.map((k) => [k, text(f, k, k === "notes" ? 500 : 120)])) as FormValues;
+  if (!(await c.env.LIMIT_BOOK.limit({ key: ip(c) })).success) return bookPage(c, v, { form: "That's a lot of bookings in a minute. Wait a moment and try again." }, 429);
+
+  const s = await getSettings(c.env.DB);
+  const plan = s.plans.find((p) => p.id === v.plan);
+  const errors: Record<string, string> = {};
+  const city = cityForZip(v.zip ?? "");
+  const phone = cleanPhone(v.phone ?? "");
+  if ((v.name ?? "").length < 2) errors.name = "Enter your name.";
+  if (!phone) errors.phone = "Enter a 10-digit mobile number.";
+  if (!/\d/.test(v.address ?? "") || (v.address ?? "").length < 5) errors.address = "Enter your street address, with the house number.";
+  if (!city) errors.zip = /^\d{5}$/.test(v.zip ?? "") ? "We only serve Whittier and La Habra right now." : "Enter your 5-digit ZIP code.";
+  if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) errors.email = "Check your email address.";
+  if (plan && !v.email && stripeOn(c.env)) errors.email = "Enter your email, so we can send your weekly receipts.";
+  if (city) {
+    const open = openDays(s, city, await bookedCounts(c.env.DB)).filter((d) => !plan || d <= addDays(today(), 6));
+    if (!v.date) errors.date = "Pick a day.";
+    else if (!open.includes(v.date)) errors.date = "That day just filled up. Pick another one.";
+  }
+  if (Object.keys(errors).length) return bookPage(c, v, errors, 400);
+
+  const lb = Number(v.est_lb);
+  const booking: store.Booking = {
+    name: v.name!, phone: phone!, email: v.email!.toLowerCase(), address: v.address!, unit: v.unit!, city: city!, zip: v.zip!, date: v.date!,
+    window: v.window! in WINDOWS ? v.window! : "any", detergent: v.detergent! in DETERGENTS ? v.detergent! : "scented", notes: v.notes!,
+    est_lb: lb > 0 && lb <= 500 ? lb : null, referral: v.referral!,
+  };
+  try {
+    if (plan) {
+      const { sub, customer } = await store.bookPlan(c.env, s, plan, booking);
+      c.executionCtx.waitUntil(alertOwner(c.env, `New plan request: ${customer.name}, ${plan.name}`, [
+        `${customer.name}, ${showPhone(customer.phone)}, wants the ${plan.name} plan.`,
+        `First pickup ${longDate(sub.next_date)}, ${windowName(sub.pickup_window).toLowerCase()}, ${store.fullAddress(sub)}.`,
+        ...(sub.notes ? [`Notes: ${sub.notes}`] : []),
+      ], "/dispatch/plans"));
+      return c.redirect(`/plan/${sub.token}`, 303);
+    }
+    const t = await store.bookOneOff(c.env, s, booking);
+    c.executionCtx.waitUntil(alertOwner(c.env, `New pickup: ${t.name}, ${shortDate(t.pickup_date)}`, [
+      `Ticket ${ticketNo(t.id)}. ${t.name}, ${showPhone(t.phone)}.`,
+      `${longDate(t.pickup_date)}, ${windowName(t.pickup_window).toLowerCase()}, ${store.fullAddress(t)}.`,
+      ...(t.notes ? [`Notes: ${t.notes}`] : []),
+    ]));
+    return c.redirect(`/t/${t.token}`, 303);
+  } catch (e) {
+    if (e instanceof Problem) return bookPage(c, v, { referral: e.message }, 400);
+    throw e;
+  }
+});
+
+// ---------- the customer's ticket ----------
+
+async function ticketPage(c: C, message?: string) {
+  const site = await siteInfo(c);
+  let t = await store.ticketByToken(c.env.DB, c.req.param("token")!);
+  if (!t) return c.html(doc(<Missing site={site} />), 404);
+  try {
+    if (await store.checkPayment(c.env, t)) t = (await store.ticketByToken(c.env.DB, t.token))!;
+  } catch (e) {
+    console.error("payment check", e);
+  }
+  const customer = (await store.customerById(c.env.DB, t.customer_id))!;
+  return c.html(doc(<TicketPage site={site} t={t} customer={customer} cards={stripeOn(c.env)} message={message} />), message ? 400 : 200);
+}
+
+app.get("/t/:token", (c) => ticketPage(c));
+app.post("/t/:token/:act{pay|cancel|skip}", async (c) => {
+  const t = await store.ticketByToken(c.env.DB, c.req.param("token"));
+  if (!t) return ticketPage(c);
+  try {
+    const act = c.req.param("act");
+    if (act === "pay") return c.redirect(await store.paymentPage(c.env, t), 303);
+    if (act === "cancel") {
+      if (t.subscription_id) throw new Problem("Weekly pickups are skipped or cancelled from your plan page.");
+      await store.moveTo(c.env, t, "cancelled", "customer");
+    } else {
+      if (t.pickup_date <= today()) throw new Problem("It's too late to skip today's pickup online. Get in touch and we'll sort it out.");
+      await store.skipPickup(c.env, t, "customer");
+    }
+    c.executionCtx.waitUntil(alertOwner(c.env, `${act === "cancel" ? "Cancelled" : "Skipped"}: ${t.name}, ${shortDate(t.pickup_date)}`, [
+      `${t.name}, ${showPhone(t.phone)}, ${act === "cancel" ? "cancelled" : "skipped"} ticket ${ticketNo(t.id)} for ${longDate(t.pickup_date)}.`,
+    ]));
+    return c.redirect(`/t/${t.token}`, 303);
+  } catch (e) {
+    return ticketPage(c, friendly(e));
+  }
+});
+
+async function planPage(c: C, message?: string) {
+  const site = await siteInfo(c);
+  let sub = await store.planByToken(c.env.DB, c.req.param("token")!);
+  if (!sub) return c.html(doc(<Missing site={site} />), 404);
+  try {
+    if (await store.checkPlanPayment(c.env, sub)) sub = (await store.planByToken(c.env.DB, sub.token))!;
+  } catch (e) {
+    console.error("plan payment check", e);
+  }
+  const customer = (await store.customerById(c.env.DB, sub.customer_id))!;
+  const { results } = await c.env.DB.prepare("SELECT * FROM orders WHERE subscription_id = ? ORDER BY pickup_date DESC LIMIT 12").bind(sub.id).all<Order>();
+  return c.html(doc(<PlanPage site={site} sub={sub} customer={customer} orders={results} cards={stripeOn(c.env)} message={message} />), message ? 400 : 200);
+}
+
+app.get("/plan/:token", (c) => planPage(c));
+app.post("/plan/:token/:act{pay|cancel}", async (c) => {
+  const sub = await store.planByToken(c.env.DB, c.req.param("token"));
+  if (!sub) return planPage(c);
+  try {
+    if (c.req.param("act") === "pay") {
+      if (text(await form(c), "agree") !== "yes") throw new Problem("Tick the box to agree to the weekly charge first.");
+      return c.redirect(await store.planCheckoutPage(c.env, sub, (await store.customerById(c.env.DB, sub.customer_id))!), 303);
+    }
+    const before = sub.status;
+    await store.cancelPlan(c.env, sub, "customer");
+    if (before !== "cancelled" && before !== "ending") {
+      const cust = (await store.customerById(c.env.DB, sub.customer_id))!;
+      c.executionCtx.waitUntil(alertOwner(c.env, `Plan cancelled: ${cust.name}`, [`${cust.name}, ${showPhone(cust.phone)}, cancelled the ${sub.plan_name} plan.`], "/dispatch/plans"));
+    }
+    return c.redirect(`/plan/${sub.token}`, 303);
+  } catch (e) {
+    return planPage(c, friendly(e));
+  }
+});
+
+function friendly(e: unknown): string {
+  if (e instanceof Problem) return e.message;
+  console.error(e);
+  return "That didn't go through. Try again in a minute, and get in touch if it keeps happening.";
+}
+
+// ---------- dispatch: signing in ----------
+
+app.get("/dispatch/login", async (c) => ((await currentStaff(c)) ? c.redirect("/dispatch") : c.html(doc(<ui.Login sent={c.req.query("sent") === "1"} />))));
+
+app.post("/dispatch/login", async (c) => {
+  const f = await form(c);
+  const email = text(f, "email").toLowerCase();
+  if (!(await c.env.LIMIT_LOGIN.limit({ key: ip(c) })).success) return c.html(doc(<ui.Login email={email} error="Too many tries. Wait a minute and try again." />), 429);
+  const staff = await c.env.DB.prepare("SELECT * FROM staff WHERE email = ?").bind(email).first<Staff>();
+  const password = f.get("password");
+  // Check a hash either way, so timing doesn't reveal which emails exist.
+  const ok = await checkPassword(typeof password === "string" ? password : "", staff?.password_hash ?? `${"00".repeat(16)}:${"00".repeat(32)}`);
+  if (!staff?.password_hash || !ok) return c.html(doc(<ui.Login email={email} error="That email and password don't match. If you're new here, use the link below to set a password." />), 401);
+  await signIn(c, staff.id);
+  return c.redirect("/dispatch", 303);
+});
+
+app.post("/dispatch/reset", async (c) => {
+  const email = text(await form(c), "email").toLowerCase();
+  if (!(await c.env.LIMIT_LOGIN.limit({ key: ip(c) })).success) return c.html(doc(<ui.Login email={email} error="Too many tries. Wait a minute and try again." />), 429);
+  const staff = await c.env.DB.prepare("SELECT * FROM staff WHERE email = ?").bind(email).first<Staff>();
+  if (staff) {
+    const url = await passwordLink(c.env, staff.id, 1);
+    c.executionCtx.waitUntil(sendMail(c.env, staff.email, "Set your dispatch password", ["Use this link to choose a password for the Laundry Dispatch board. It works once, for one hour.", "If you didn't ask for this, ignore it."], { label: "Choose a password", url }));
+  }
+  return c.redirect("/dispatch/login?sent=1", 303);
+});
+
+app.get("/dispatch/password/:token", async (c) => {
+  const staff = await staffForLink(c.env, c.req.param("token"));
+  if (!staff) return c.html(doc(<ui.Login error="That link has expired or was already used. Ask for a new one below." />), 410);
+  return c.html(doc(<ui.SetPassword staff={staff} action={c.req.path} />));
+});
+
+app.post("/dispatch/password/:token", async (c) => {
+  const t = c.req.param("token");
+  const staff = await staffForLink(c.env, t);
+  if (!staff) return c.html(doc(<ui.Login error="That link has expired or was already used. Ask for a new one below." />), 410);
+  const password = (await form(c)).get("password");
+  if (typeof password !== "string" || password.length < 10) return c.html(doc(<ui.SetPassword staff={staff} action={c.req.path} error="Use at least 10 characters." />), 400);
+  const used = await c.env.DB.prepare("DELETE FROM staff_links WHERE token_hash = ?").bind(await sha256(t)).run();
+  if (!used.meta.changes) return c.redirect("/dispatch/login", 303);
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE staff SET password_hash = ? WHERE id = ?").bind(await hashPassword(password), staff.id),
+    c.env.DB.prepare("DELETE FROM sessions WHERE staff_id = ?").bind(staff.id),
+    c.env.DB.prepare("DELETE FROM staff_links WHERE staff_id = ?").bind(staff.id),
+  ]);
+  await signIn(c, staff.id);
+  return c.redirect("/dispatch", 303);
+});
+
+app.post("/dispatch/logout", async (c) => {
+  await signOut(c);
+  return c.redirect("/dispatch/login", 303);
+});
+
+// ---------- dispatch: everything below needs a sign-in ----------
+
+const desk = new Hono<App>();
+desk.use(async (c, next) => {
+  const staff = await currentStaff(c);
+  if (!staff) return c.req.path.endsWith("/pulse") ? c.text("") : c.redirect("/dispatch/login", 303);
+  c.set("staff", staff);
+  await next();
+});
+
+const flash = (c: C): ui.Flash => ({ ok: c.req.query("ok"), bad: c.req.query("bad") });
+/** Does the work, then goes back to the page with a short message. */
+async function act(c: C, back: string, job: () => Promise<string | void>) {
+  const go = (k: string, m: string) => c.redirect(`${back}?${k}=${encodeURIComponent(m)}`, 303);
+  try {
+    const said = await job();
+    return said ? go("ok", said) : c.redirect(back, 303);
+  } catch (e) {
+    return go("bad", friendly(e));
+  }
+}
+const activeDrivers = async (db: D1Database) => (await db.prepare("SELECT * FROM drivers WHERE active = 1 ORDER BY name").all<Driver>()).results;
+
+/** Every open stop a driver has been given, today or later. */
+async function stopCounts(db: D1Database): Promise<Record<number, number>> {
+  const { results } = await db
+    .prepare(`SELECT d, COUNT(*) n FROM (
+      SELECT pickup_driver_id d FROM orders WHERE status = 'confirmed' AND pickup_driver_id IS NOT NULL
+      UNION ALL SELECT delivery_driver_id FROM orders WHERE status = 'ready' AND delivery_driver_id IS NOT NULL) GROUP BY d`)
+    .all<{ d: number; n: number }>();
+  return Object.fromEntries(results.map((r) => [r.d, r.n]));
+}
+const pulse = async (db: D1Database) =>
+  (await db.prepare("SELECT (SELECT COALESCE(MAX(id), 0) FROM orders) || '.' || (SELECT COALESCE(MAX(id), 0) FROM subscriptions) || '.' || (SELECT COUNT(*) FROM events) p").first<{ p: string }>())!.p;
+
+desk.get("/pulse", async (c) => c.text(await pulse(c.env.DB)));
+
+desk.get("/", async (c) => {
+  const db = c.env.DB;
+  await store.fillPlans(c.env);
+  const [list, drivers, stops, p, req] = await Promise.all([
+    store.tickets(db, `WHERE o.status IN ('new','confirmed','picked_up','ready') OR (o.status = 'delivered' AND o.pay_status = 'unpaid' AND o.total_cents > 0)
+      ORDER BY o.pickup_date, CASE o.pickup_window WHEN 'morning' THEN 1 WHEN 'afternoon' THEN 2 WHEN 'any' THEN 3 ELSE 4 END, o.zip, o.id`),
+    activeDrivers(db), stopCounts(db), pulse(db),
+    db.prepare("SELECT COUNT(*) n FROM subscriptions WHERE status = 'requested'").first<{ n: number }>(),
+  ]);
+  return c.html(doc(
+    <ui.Board staff={c.get("staff")} flash={flash(c)} list={list} requests={req!.n} drivers={drivers} site={c.env.SITE_URL} cards={stripeOn(c.env)} stops={stops} pulse={p} hasOrders={!p.startsWith("0.")} />,
+  ));
+});
+
+desk.post("/send", (c) => act(c, "/dispatch", async () => {
+  const f = await form(c);
+  const leg = text(f, "leg") === "delivery" ? "delivery" : "pickup";
+  const driver = await c.env.DB.prepare("SELECT * FROM drivers WHERE id = ? AND active = 1").bind(Number(text(f, "driver"))).first<Driver>();
+  if (!driver) throw new Problem("Pick a driver.");
+  const date = text(f, "date");
+  const done = leg === "pickup"
+    ? await c.env.DB.prepare("UPDATE orders SET pickup_driver_id = ? WHERE status = 'confirmed' AND pickup_driver_id IS NULL AND pickup_date = ?").bind(driver.id, date).run()
+    : await c.env.DB.prepare("UPDATE orders SET delivery_driver_id = ? WHERE status = 'ready' AND delivery_driver_id IS NULL").bind(driver.id).run();
+  return `${driver.name} has ${done.meta.changes} more stop${done.meta.changes === 1 ? "" : "s"}. Text them the route when you're ready.`;
+}));
+
+desk.post("/orders/:id{[0-9]+}/:act", (c) => act(c, "/dispatch", async () => {
+  const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
+  if (!t) throw new Problem("That ticket doesn't exist.");
+  const who = c.get("staff").name;
+  const f = await form(c);
+  const name = `${t.name}, ticket ${ticketNo(t.id)}`;
+  switch (c.req.param("act")) {
+    case "confirmed": await store.moveTo(c.env, t, "confirmed", who); return `${name} is confirmed. Text them so they know.`;
+    case "picked_up": await store.moveTo(c.env, t, "picked_up", who); return `${name} is picked up.`;
+    case "ready": await store.moveTo(c.env, t, "ready", who); return `${name} is ready to deliver.`;
+    case "delivered": await store.moveTo(c.env, t, "delivered", who); return `${name} is delivered.`;
+    case "cancelled": await store.moveTo(c.env, t, "cancelled", who); return `${name} is cancelled. Let them know.`;
+    case "back": await store.stepBack(c.env, t, who); return `${name} moved back a step.`;
+    case "skip": await store.skipPickup(c.env, t, who); return `${name} is skipped this week.`;
+    case "weigh": {
+      const adjust = text(f, "adjust").replace(/[$\s]/g, "") || "0";
+      if (!/^[+-]?\d+(\.\d{1,2})?$/.test(adjust)) throw new Problem("Write the adjustment as a dollar amount, like 5 or -5.");
+      const lb = Number(text(f, "lb"));
+      if (!Number.isFinite(lb)) throw new Problem("Enter the weight as a number, like 28.5.");
+      await store.weigh(c.env, t, Math.round(lb * 10) / 10, Math.round(Number(adjust) * 100), text(f, "note", 60), who);
+      return `${name}: weight saved.`;
+    }
+    case "paid": {
+      const method = text(f, "method", 20);
+      if (!["cash", "Zelle", "other"].includes(method)) throw new Problem("Pick how they paid.");
+      await store.paidByHand(c.env, t, method, who);
+      return `${name} is paid.`;
+    }
+    case "driver": {
+      const id = Number(text(f, "driver")) || null;
+      const col = text(f, "leg") === "delivery" ? "delivery_driver_id" : "pickup_driver_id";
+      if (id && !(await c.env.DB.prepare("SELECT 1 FROM drivers WHERE id = ? AND active = 1").bind(id).first())) throw new Problem("That driver was removed.");
+      await c.env.DB.prepare(`UPDATE orders SET ${col} = ? WHERE id = ?`).bind(id, t.id).run();
+      return;
+    }
+    case "move": {
+      const date = text(f, "date");
+      const win = text(f, "window");
+      if (!isDate(date) || date < today()) throw new Problem("Pick today or a later day.");
+      if (!(win in WINDOWS)) throw new Problem("Pick a time.");
+      if (t.status !== "new" && t.status !== "confirmed") throw new Problem("This ticket is already picked up.");
+      try {
+        await c.env.DB.batch([
+          c.env.DB.prepare("UPDATE orders SET pickup_date = ?, pickup_window = ? WHERE id = ?").bind(date, win, t.id),
+          c.env.DB.prepare("INSERT INTO events (order_id, who, what) VALUES (?, ?, ?)").bind(t.id, who, `Moved to ${shortDate(date)}`),
+        ]);
+      } catch (e) {
+        if (String(e).includes("UNIQUE")) throw new Problem("This customer's plan already has a pickup that day.");
+        throw e;
+      }
+      return `${name} moved to ${shortDate(date)}. Let them know.`;
+    }
+    default: throw new Problem("Unknown action.");
+  }
+}));
+
+desk.get("/plans", async (c) => {
+  const { results } = await c.env.DB
+    .prepare("SELECT s.*, c.name, c.phone, c.email FROM subscriptions s JOIN customers c ON c.id = s.customer_id WHERE s.status != 'cancelled' ORDER BY s.payment_problem DESC, s.next_date")
+    .all<Subscription & { name: string; phone: string; email: string }>();
+  return c.html(doc(<ui.Plans staff={c.get("staff")} flash={flash(c)} list={results} site={c.env.SITE_URL} cards={stripeOn(c.env)} />));
+});
+desk.post("/plans/:id{[0-9]+}/:act{approve|start|cancel}", (c) => act(c, "/dispatch/plans", async () => {
+  const s = await c.env.DB.prepare("SELECT s.*, c.name FROM subscriptions s JOIN customers c ON c.id = s.customer_id WHERE s.id = ?").bind(Number(c.req.param("id"))).first<Subscription & { name: string }>();
+  if (!s) throw new Problem("That plan doesn't exist.");
+  switch (c.req.param("act")) {
+    case "approve": await store.approvePlan(c.env, s); return `${s.name} is approved. Text them the payment link.`;
+    case "start":
+      if (s.stripe_session_id) throw new Problem("This customer already opened the card payment page. Wait for them to pay, or cancel the plan and start over.");
+      await store.startPlan(c.env, s);
+      return `${s.name}'s plan is on. The first pickup is on the board.`;
+    default: {
+      const ends = await store.cancelPlan(c.env, s, c.get("staff").name);
+      return ends ? `${s.name}'s plan ends ${shortDate(ends)}.` : `${s.name}'s plan is cancelled.`;
+    }
+  }
+}));
+
+desk.get("/drivers", async (c) => c.html(doc(<ui.Drivers staff={c.get("staff")} flash={flash(c)} drivers={await activeDrivers(c.env.DB)} stops={await stopCounts(c.env.DB)} site={c.env.SITE_URL} />)));
+desk.post("/drivers", (c) => act(c, "/dispatch/drivers", async () => {
+  const f = await form(c);
+  const name = text(f, "name", 60);
+  const phone = cleanPhone(text(f, "phone"));
+  if (!name || !phone) throw new Problem("Enter the driver's name and a 10-digit mobile number.");
+  await c.env.DB.prepare("INSERT INTO drivers (name, phone, token) VALUES (?, ?, ?)").bind(name, phone, token()).run();
+  return `${name} is added.`;
+}));
+desk.post("/drivers/:id{[0-9]+}/:act{newlink|remove}", (c) => act(c, "/dispatch/drivers", async () => {
+  const id = Number(c.req.param("id"));
+  if (c.req.param("act") === "newlink") {
+    await c.env.DB.prepare("UPDATE drivers SET token = ? WHERE id = ?").bind(token(), id).run();
+    return "New link made. Text it to them.";
+  }
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE drivers SET active = 0, token = ? WHERE id = ?").bind(token(), id),
+    c.env.DB.prepare("UPDATE orders SET pickup_driver_id = NULL WHERE pickup_driver_id = ? AND status IN ('new','confirmed')").bind(id),
+    c.env.DB.prepare("UPDATE orders SET delivery_driver_id = NULL WHERE delivery_driver_id = ? AND status IN ('picked_up','ready')").bind(id),
+  ]);
+  return "Driver removed.";
+}));
+
+desk.get("/history", async (c) => {
+  const q = (c.req.query("q") ?? "").trim().slice(0, 60);
+  const digits = q.replace(/\D/g, "");
+  const like = `%${q.replace(/[%_]/g, "")}%`;
+  const list = q
+    ? await store.tickets(c.env.DB, "WHERE c.name LIKE ? OR (? != '' AND c.phone LIKE ?) OR o.id = ? ORDER BY o.id DESC LIMIT 100", like, digits, `%${digits}%`, Number(digits) - 1000 || -1)
+    : await store.tickets(c.env.DB, "WHERE o.status IN ('delivered','cancelled','skipped') ORDER BY o.pickup_date DESC, o.id DESC LIMIT 100");
+  const month = await c.env.DB
+    .prepare(`SELECT COUNT(*) orders, COALESCE(SUM(o.total_cents + CASE WHEN s.stripe_subscription_id IS NOT NULL THEN s.price_cents ELSE 0 END), 0) cents
+      FROM orders o LEFT JOIN subscriptions s ON s.id = o.subscription_id WHERE o.status = 'delivered' AND o.delivered_at > datetime('now','-30 days')`)
+    .first<{ orders: number; cents: number }>();
+  return c.html(doc(<ui.History staff={c.get("staff")} flash={flash(c)} list={list} q={q} month={month!} />));
+});
+
+const people = async (db: D1Database) => (await db.prepare("SELECT * FROM staff ORDER BY name").all<Staff>()).results;
+desk.get("/settings", async (c) => c.html(doc(<ui.SettingsPage staff={c.get("staff")} flash={flash(c)} s={await getSettings(c.env.DB)} people={await people(c.env.DB)} cards={stripeOn(c.env)} />)));
+
+desk.post("/settings", (c) => act(c, "/dispatch/settings", async () => {
+  const f = await form(c);
+  const old = await getSettings(c.env.DB);
+  const cents = (k: string, label: string) => {
+    const v = text(f, k).replace(/[$,\s]/g, "");
+    if (!/^\d+(\.\d{1,2})?$/.test(v) || Number(v) > 5000) throw new Problem(`Check the amount for ${label}.`);
+    return Math.round(Number(v) * 100);
+  };
+  const whole = (k: string, label: string, max: number, min = 0) => {
+    const v = text(f, k);
+    if (!/^\d+$/.test(v) || Number(v) > max || Number(v) < min) throw new Problem(`${label} should be a number from ${min} to ${max}.`);
+    return Number(v);
+  };
+  const closed = text(f, "closed_dates", 2000).split(/[\s,]+/).filter(Boolean);
+  const wrong = closed.find((d) => !isDate(d));
+  if (wrong) throw new Problem(`"${wrong}" isn't a date. Write days off like ${today()}.`);
+  const rawPhone = text(f, "phone");
+  const phone = rawPhone ? cleanPhone(rawPhone) : "";
+  if (phone === null) throw new Problem("Enter a 10-digit business phone, or leave it blank.");
+  const rate = cents("rate", "the price per pound");
+  if (!rate) throw new Problem("The price per pound can't be zero.");
+  await saveSettings(c.env.DB, {
+    rate_cents: rate,
+    min_cents: cents("min", "the minimum order"),
+    fee_cents: cents("fee", "the pickup and delivery fee"),
+    referral_cents: cents("referral", "the referral credit"),
+    free_first_fee_spots: whole("free_spots", "New customers with first fee waived", 1000),
+    plans: old.plans.map((p) => ({
+      id: p.id,
+      name: text(f, `plan_name_${p.id}`, 20) || p.name,
+      price_cents: Math.max(100, cents(`plan_price_${p.id}`, `the ${p.name} plan`)),
+      included_lb: whole(`plan_lb_${p.id}`, `Pounds in the ${p.name} plan`, 300, 1),
+    })),
+    route_days: Object.fromEntries(CITY_IDS.map((id) => [id, f.getAll(`days_${id}`).map(Number).filter((d) => d >= 0 && d <= 6)])) as Settings["route_days"],
+    pickups_per_day: whole("pickups_per_day", "Most pickups in one day", 100, 1),
+    closed_dates: [...new Set(closed)].sort(),
+    taking_bookings: text(f, "taking_bookings") === "yes",
+    phone,
+  });
+  return "Saved. The website is updated.";
+}));
+
+desk.post("/people", async (c) => {
+  const f = await form(c);
+  const name = text(f, "name", 60);
+  const email = text(f, "email", 120).toLowerCase();
+  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return c.redirect(`/dispatch/settings?bad=${encodeURIComponent("Enter a name and a working email.")}`, 303);
+  const added = await c.env.DB.prepare("INSERT INTO staff (email, name) VALUES (?, ?) ON CONFLICT (email) DO UPDATE SET name = excluded.name RETURNING *").bind(email, name).first<Staff>();
+  const url = await passwordLink(c.env, added!.id, 72);
+  return c.html(doc(<ui.SettingsPage staff={c.get("staff")} flash={{}} s={await getSettings(c.env.DB)} people={await people(c.env.DB)} cards={stripeOn(c.env)} invite={{ name, url }} />));
+});
+desk.post("/people/:id{[0-9]+}/remove", (c) => act(c, "/dispatch/settings", async () => {
+  const id = Number(c.req.param("id"));
+  if (id === c.get("staff").id) throw new Problem("You can't remove yourself.");
+  await c.env.DB.batch(["sessions", "staff_links"].map((t) => c.env.DB.prepare(`DELETE FROM ${t} WHERE staff_id = ?`).bind(id)).concat(c.env.DB.prepare("DELETE FROM staff WHERE id = ?").bind(id)));
+  return "Removed.";
+}));
+
+app.route("/dispatch", desk);
+
+// ---------- the driver's route sheet ----------
+
+const driverFor = (c: C) => c.env.DB.prepare("SELECT * FROM drivers WHERE token = ? AND active = 1").bind(c.req.param("token")!).first<Driver>();
+
+app.get("/run/:token", async (c) => {
+  const driver = await driverFor(c);
+  const site = await siteInfo(c);
+  if (!driver) return c.html(doc(<Missing site={site} title="This route link has stopped working" text="Ask dispatch to text you a new one." />), 404);
+  const now = today();
+  const [pickups, deliveries] = await Promise.all([
+    store.tickets(c.env.DB, "WHERE o.status = 'confirmed' AND o.pickup_driver_id = ? ORDER BY o.pickup_date, o.zip, o.id", driver.id),
+    store.tickets(c.env.DB, "WHERE o.status = 'ready' AND o.delivery_driver_id = ? ORDER BY o.zip, o.id", driver.id),
+  ]);
+  const stops = [
+    ...deliveries.map((t) => ({ ...t, leg: "delivery" as const })),
+    ...pickups.filter((t) => t.pickup_date <= now).map((t) => ({ ...t, leg: "pickup" as const })),
+  ].sort((a, b) => a.zip.localeCompare(b.zip));
+  return c.html(doc(<ui.RunSheet driver={driver} stops={stops} later={pickups.filter((t) => t.pickup_date > now)} flash={flash(c)} dispatchPhone={site.settings.phone} />));
+});
+
+app.post("/run/:token/:id{[0-9]+}/:act{picked_up|delivered}", async (c) => {
+  const driver = await driverFor(c);
+  if (!driver) return c.redirect(`/run/${c.req.param("token")}`, 303);
+  return act(c, `/run/${driver.token}`, async () => {
+    const t = await store.ticketById(c.env.DB, Number(c.req.param("id")));
+    const status = c.req.param("act") as "picked_up" | "delivered";
+    const mine = status === "picked_up" ? t?.pickup_driver_id : t?.delivery_driver_id;
+    if (!t || mine !== driver.id) throw new Problem("That stop was given to someone else. Check with dispatch.");
+    await store.moveTo(c.env, t, status, `driver ${driver.name}`);
+    if (status === "picked_up") {
+      const bags = Math.min(50, Math.max(1, Math.round(Number(text(await form(c), "bags"))) || 1));
+      await c.env.DB.prepare("UPDATE orders SET bags = ? WHERE id = ?").bind(bags, t.id).run();
+    }
+    return status === "picked_up" ? `Got it. ${t.name} is picked up.` : `Got it. ${t.name} is delivered.`;
+  });
+});
+
+app.notFound(async (c) => c.html(doc(<Missing site={await siteInfo(c)} />), 404));
+app.onError(async (e, c) => {
+  if (e instanceof HTTPException) return e.getResponse();
+  console.error(e);
+  return c.html(doc(<Missing site={{ url: c.env.SITE_URL, email: c.env.CONTACT_EMAIL, settings: await getSettings(c.env.DB).catch(() => ({ phone: "" }) as Settings) }} title="Something went wrong on our side" text="Try again in a minute. If it keeps happening, get in touch and we'll take your booking directly." />), 500);
+});
+
+export default {
+  fetch: app.fetch,
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(store.housekeeping(env, new Date(event.scheduledTime).getUTCMinutes() < 10));
+  },
+} satisfies ExportedHandler<Env>;

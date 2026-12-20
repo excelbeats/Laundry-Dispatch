@@ -1,0 +1,23 @@
+{
+  "name": "laundry-dispatch-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 4369",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "db:local": "wrangler d1 migrations apply laundry-dispatch --local",
+    "db:live": "wrangler d1 migrations apply laundry-dispatch --remote",
+    "deploy": "npm run typecheck && npm test && wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^4.13.27"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.172.0"
+  }
+}
